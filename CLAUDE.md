@@ -14,8 +14,10 @@ Keep the code simple: prefer short, readable scripts over long general ones.
 - Combined products go under mosaic_2-7keV/. Its only subdirectory is
   diagnostics/, which holds the mosaic FITS files and previews.
 - Previews: Gaussian smoothing with sigma = 2 pixels; region outlines in white.
-- Mosaic rate image: (counts − background) / exposure, from joint counts,
-  background and exposure maps; make masked and unmasked versions.
+- Quick-look mosaics (current stage): counts / exposure per instrument from the
+  joint cheese maps, masked and unmasked, no background subtraction. A proper
+  background-subtracted, instrument-combined image would follow the ESAS chain
+  (mos/pnspectra, mos/pnback, rotdet2sky, mosaicmerge, binadaptmerge).
 - Known SAS bug (confirmed by the XMM helpdesk): our SAS version uses MOS2's
   instrument ID for pn masks. Workaround: rerun `region` for pn with
   ID_INST == 1, then `makemask`. Keep this until SAS is upgraded and verified.
@@ -27,10 +29,15 @@ Keep the code simple: prefer short, readable scripts over long general ones.
 2. Merge cleaned events and attitudes for closely aligned observations.
 3. Run joint cheese for deeper point-source detection.
 4. Regenerate each observation's masks from the joint source list.
-5. Make preliminary masked/unmasked mosaics (see Conventions).
+5. Make quick-look masked/unmasked mosaics (see Conventions).
 
 An earlier draft is preserved on branch draft/mask-sources-review; it became
 too long, and the aim is a simpler version.
+
+## Reference
+
+Follow the ESAS cookbook (v22.0, heasarc.gsfc.nasa.gov/docs/xmm/esas/) rather
+than assumptions; cite the section when a choice rests on it.
 
 ## Working practice
 
