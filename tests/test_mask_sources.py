@@ -39,7 +39,9 @@ case "$(basename "$0")" in
                     echo "** makemask: error (NoREGIONrows), Region file extension has 0 rows"
                 fi
             done
-        fi ;;
+        fi
+        exit "${MAKEMASK_STATUS:-0}" ;;
+    region) exit "${REGION_STATUS:-0}" ;;
     merge)
         for a in "$@"; do if [[ $a == outset=* ]]; then touch "${a#outset=}"; fi; done ;;
 esac
@@ -237,3 +239,56 @@ def test_helper_copies_mask_and_rejects_bad_inputs(tmp_path):
     assert call("1", rows="3").returncode != 0 and not (tmp_path / "pnS003-cheeset.fits").exists()
     (tmp_path / "pnS003-fovimt.fits").unlink()
     assert subprocess.run([sys.executable, str(helper), "1", prefix], capture_output=True).returncode != 0
+
+
+def test_joint_cheese_is_noclobber_individual_is_not(env):
+    obs, calls, run = env
+    assert run(make_obs(obs, "0001", 1.0), make_obs(obs, "0002", 2.0)).returncode == 0
+    cheeses = [l for l in calls.read_text().splitlines() if l.startswith("cheese")]
+    assert len(cheeses) == 3
+    assert [("--noclobber" in l.split()) for l in cheeses] == [False, False, True]
+
+
+def test_nonzero_makemask_after_noregionrows_recovers(env):
+    obs, calls, run = env
+    result = run(make_obs(obs, "0001", 1.0), EMPTY_ROWS="0", MAKEMASK_STATUS="1")
+    assert result.returncode == 0, result.stderr
+    assert "Recovered" in result.stdout and cheeset_files(obs)
+
+
+def test_nonzero_makemask_with_nonempty_region_stays_fatal(env):
+    obs, calls, run = env
+    result = run(make_obs(obs, "0001", 1.0), EMPTY_ROWS="2", MAKEMASK_STATUS="1")
+    assert result.returncode == 1 and cheeset_files(obs) == []
+
+
+def test_nonzero_status_without_sas_error_is_preserved(env):
+    obs, calls, run = env
+    result = run(make_obs(obs, "0001", 1.0), REGION_STATUS="3")
+    assert result.returncode == 3 and "Completed" not in result.stdout
+    assert "makemask" not in names(calls)
+    result = run(make_obs(obs, "0001", 1.0).parent / "0001", MAKEMASK_STATUS="4")
+    assert result.returncode == 4 and "Completed" not in result.stdout
+
+
+def test_helper_rejects_partial_nan_mask_and_inconsistent_rows(tmp_path):
+    import subprocess, sys
+    import numpy as np
+    helper = ROOT / "utils" / "recover_empty_mask.py"
+    prefix = str(tmp_path / "pnS003")
+    products = ROOT / "tests" / "fake_products.py"
+
+    def call():
+        return subprocess.run([sys.executable, str(helper), "1", prefix], capture_output=True, text=True)
+
+    subprocess.run([sys.executable, str(products), "0", prefix], check=True)
+    mask = fits.getdata(f"{prefix}-fovimtmask.fits").copy()
+    mask[1, 1] = np.nan   # some, not all, pixels non-finite
+    fits.PrimaryHDU(mask).writeto(f"{prefix}-fovimtmask.fits", overwrite=True)
+    assert call().returncode != 0 and not Path(f"{prefix}-cheeset.fits").exists()
+    subprocess.run([sys.executable, str(products), "0", prefix], check=True)
+    table = fits.BinTableHDU(np.zeros(2, dtype=[("X", "f4")]), name="REGION")
+    fits.HDUList([fits.PrimaryHDU(), table]).writeto(f"{prefix}-bkgregtdet.fits", overwrite=True)
+    result = call()
+    assert result.returncode != 0 and "disagree" in result.stderr
+    assert not Path(f"{prefix}-cheeset.fits").exists()

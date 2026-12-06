@@ -16,7 +16,8 @@
 # utils/recover_empty_mask.py verifies the zero-row regions, the coverage mask is kept.
 #   1. cheese in each observation (its own maps and atthk.fits)
 #   2. merge the cleaned events and attitude files (merge, two at a time)
-#   3. joint cheese on the merged events; it uses the merged atthk.fits and
+#   3. joint cheese on the merged events; --noclobber keeps the merged atthk.fits
+#      (cheese would otherwise regenerate it with atthkgen) and it
 #      keeps its exposure maps (keepinterfiles=yes) for step 5
 #   4. rebuild every mask from the joint source list; pn regions use
 #      ID_INST == 1 (helpdesk workaround: our SAS gives pn masks MOS2's ID)
@@ -80,12 +81,15 @@ run() {
     printf 'Running %s\n' "$*" | cut -c1-120
     local start
     start=$(stat -c %s -- "$log")
-    "$@" >> "$log" 2>&1
+    local status=0 errors
+    "$@" >> "$log" 2>&1 || status=$?
     # cheese can return 0 after a child SAS task failed: look for '** task: error (...)'
     # only in the output this command just appended (stale logs/products are ignored).
-    local errors
     errors=$(tail -c +$((start + 1)) -- "$log" | grep -E '^\*\* [A-Za-z0-9_.-]+: error \(' || true)
-    [[ -z $errors ]] && return 0
+    if [[ -z $errors ]]; then
+        if (( status )); then echo "Command failed (status $status): $* (see $log)" >&2; exit "$status"; fi
+        return 0
+    fi
     # Narrow recovery: when every error is makemask's NoREGIONrows (no source passed
     # the cuts) and recover_prefixes is set, verify the empty regions and keep the
     # original coverage mask. Any other error stays fatal.
@@ -94,7 +98,7 @@ run() {
         return 0
     fi
     printf '%s\n' "$errors" >&2
-    echo "SAS reported a fatal error in: $* (see $log)" >&2; exit 1
+    echo "SAS reported a fatal error in: $* (see $log)" >&2; exit $(( status ? status : 1 ))
 }
 recover_prefixes=()
 
@@ -163,7 +167,7 @@ done
 # keepinterfiles=yes keeps the exposure maps used by the mosaics.
 run source "$pipeline_dir/ESAS_init.sh" "${observations[0]}"
 run cd "$outdir"
-joint_cmd=(cheese "elowlist=$elow" "ehighlist=$ehigh" keepinterfiles=yes)
+joint_cmd=(cheese --noclobber "elowlist=$elow" "ehighlist=$ehigh" keepinterfiles=yes)
 for key in "${!settings[@]}"; do
     if [[ $key != keepinterfiles ]]; then joint_cmd+=("$key=${settings[$key]}"); fi
 done

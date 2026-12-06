@@ -22,7 +22,7 @@ def image(path):
     with fits.open(path) as hdul:
         for hdu in hdul:
             if hdu.data is not None and hdu.data.ndim == 2:
-                return hdu.data.shape, np.isfinite(hdu.data).any()
+                return hdu.data.shape, bool(np.isfinite(hdu.data).all())
     raise ValueError(f"{path}: no 2-D image")
 
 
@@ -39,9 +39,11 @@ def main(nerrors, prefixes):
             rows = [region_rows(r) for r in regions]
         except (OSError, KeyError, TypeError) as exc:
             raise SystemExit(f"Cannot verify the REGION tables of {prefix}: {exc}")
+        if (rows[0] == 0) != (rows[1] == 0):
+            raise SystemExit(f"{prefix}: sky and detector REGION row counts disagree {rows}")
         if any(rows):
             continue  # nonempty: native makemask handles it
-        shape, valid = image(f"{prefix}-fovimt.fits")
+        shape, _ = image(f"{prefix}-fovimt.fits")
         mshape, mvalid = image(f"{prefix}-fovimtmask.fits")
         if shape != mshape or not mvalid:
             raise SystemExit(f"{prefix}: coverage image and mask do not match")
