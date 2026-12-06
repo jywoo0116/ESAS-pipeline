@@ -61,7 +61,12 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           # The action may switch to an older PR branch containing stale CLAUDE.md.
-          git show "origin/$DEFAULT_BRANCH:CLAUDE.md" > .claude-project-instructions.md
+          if git cat-file -e "origin/$DEFAULT_BRANCH:CLAUDE.md" 2>/dev/null; then
+            git show "origin/$DEFAULT_BRANCH:CLAUDE.md" > .claude-project-instructions.md
+          else
+            # Bootstrap: this PR introduces CLAUDE.md before it exists on main.
+            cp CLAUDE.md .claude-project-instructions.md
+          fi
           printf '%s\n' '.claude-project-instructions.md' >> .git/info/exclude
 
       - name: Respond to the owner's request
