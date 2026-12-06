@@ -87,6 +87,7 @@ jobs:
           # No prompt input: the action handles @claude requests in interactive mode.
           claude_args: >-
             --max-budget-usd 2.00
+            --allowedTools "Read,Edit,Write,Glob,Grep,Bash(git:*),Bash(gh:*),Bash(python3:*),Bash(bash:*)"
             --append-system-prompt "Read .claude-project-instructions.md for the current project contract. It supersedes older CLAUDE.md instructions on feature branches. Follow the owner's task and never approve or merge a PR."
 
       - name: Report a failed request
