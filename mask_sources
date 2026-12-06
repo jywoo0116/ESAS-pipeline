@@ -93,9 +93,11 @@ run() {
     # Narrow recovery: when every error is makemask's NoREGIONrows (no source passed
     # the cuts) and recover_prefixes is set, verify the empty regions and keep the
     # original coverage mask. Any other error stays fatal.
-    if (( ${#recover_prefixes[@]} )) && ! grep -qvE '^\*\* makemask: error \(NoREGIONrows\)' <<< "$errors" \
-        && python3 "$pipeline_dir/utils/recover_empty_mask.py" "$(wc -l <<< "$errors")" "${recover_prefixes[@]}" | tee -a "$log"; then
-        return 0
+    if (( ${#recover_prefixes[@]} )) && ! grep -qvE '^\*\* makemask: error \(NoREGIONrows\)' <<< "$errors"; then
+        local recovery=(python3 "$pipeline_dir/utils/recover_empty_mask.py" "$(wc -l <<< "$errors")" "${recover_prefixes[@]}")
+        printf '%q ' "${recovery[@]}" >> "$commands"
+        printf '| tee -a %q\n' "$log" >> "$commands"
+        if "${recovery[@]}" | tee -a "$log"; then return 0; fi
     fi
     printf '%s\n' "$errors" >&2
     echo "SAS reported a fatal error in: $* (see $log)" >&2; exit $(( status ? status : 1 ))

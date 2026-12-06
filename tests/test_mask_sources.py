@@ -267,7 +267,7 @@ def test_nonzero_status_without_sas_error_is_preserved(env):
     result = run(make_obs(obs, "0001", 1.0), REGION_STATUS="3")
     assert result.returncode == 3 and "Completed" not in result.stdout
     assert "makemask" not in names(calls)
-    result = run(make_obs(obs, "0001", 1.0).parent / "0001", MAKEMASK_STATUS="4")
+    result = run(obs / "0001", MAKEMASK_STATUS="4")
     assert result.returncode == 4 and "Completed" not in result.stdout
 
 
