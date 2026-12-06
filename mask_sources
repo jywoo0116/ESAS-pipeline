@@ -11,7 +11,9 @@
 # 1 arcmin; a pipeline default, not a SAS rule; set maxsep=ARCMIN), and they are
 # ordered by TSTART (not by ObsID) for the merge. A cheese child task that prints
 # a fatal '** task: error (...)' record stops the run even if cheese exits 0. The
-# joint list is always the fresh emllist.fits; curated lists are not used.
+# joint list is always the fresh emllist.fits; curated lists are not used. The one
+# exception is makemask's NoREGIONrows (no source passed the cuts): after
+# utils/recover_empty_mask.py verifies the zero-row regions, the coverage mask is kept.
 #   1. cheese in each observation (its own maps and atthk.fits)
 #   2. merge the cleaned events and attitude files (merge, two at a time)
 #   3. joint cheese on the merged events; it uses the merged atthk.fits and
@@ -81,10 +83,20 @@ run() {
     "$@" >> "$log" 2>&1
     # cheese can return 0 after a child SAS task failed: look for '** task: error (...)'
     # only in the output this command just appended (stale logs/products are ignored).
-    if tail -c +$((start + 1)) -- "$log" | grep -E '^\*\* [A-Za-z0-9_.-]+: error \(' >&2; then
-        echo "SAS reported a fatal error in: $* (see $log)" >&2; exit 1
+    local errors
+    errors=$(tail -c +$((start + 1)) -- "$log" | grep -E '^\*\* [A-Za-z0-9_.-]+: error \(' || true)
+    [[ -z $errors ]] && return 0
+    # Narrow recovery: when every error is makemask's NoREGIONrows (no source passed
+    # the cuts) and recover_prefixes is set, verify the empty regions and keep the
+    # original coverage mask. Any other error stays fatal.
+    if (( ${#recover_prefixes[@]} )) && ! grep -qvE '^\*\* makemask: error \(NoREGIONrows\)' <<< "$errors" \
+        && python3 "$pipeline_dir/utils/recover_empty_mask.py" "$(wc -l <<< "$errors")" "${recover_prefixes[@]}" | tee -a "$log"; then
+        return 0
     fi
+    printf '%s\n' "$errors" >&2
+    echo "SAS reported a fatal error in: $* (see $log)" >&2; exit 1
 }
+recover_prefixes=()
 
 cheese_cmd=(cheese "elowlist=$elow" "ehighlist=$ehigh")
 for key in "${!settings[@]}"; do cheese_cmd+=("$key=${settings[$key]}"); done
@@ -103,7 +115,13 @@ for observation in "${observations[@]}"; do
         inputs+=("${instrument}file=${files[0]}")
         if [[ $instrument == pn ]]; then inputs+=("pnootfile=${files[0]%-allevc.fits}-allevcoot.fits"); fi
     done
+    recover_prefixes=()
+    for input in "${inputs[@]}"; do
+        if [[ $input == *file=*-allevc.fits ]]; then recover_prefixes+=("${input#*=}"); fi
+    done
+    recover_prefixes=("${recover_prefixes[@]%-allevc.fits}")
     run "${cheese_cmd[@]}" "${inputs[@]}"
+    recover_prefixes=()
 done
 run cd "$outdir"
 
@@ -149,7 +167,13 @@ joint_cmd=(cheese "elowlist=$elow" "ehighlist=$ehigh" keepinterfiles=yes)
 for key in "${!settings[@]}"; do
     if [[ $key != keepinterfiles ]]; then joint_cmd+=("$key=${settings[$key]}"); fi
 done
+recover_prefixes=()
+for input in "${joint_inputs[@]}"; do
+    if [[ $input == *file=*-allevc.fits ]]; then recover_prefixes+=("${input#*=}"); fi
+done
+recover_prefixes=("${recover_prefixes[@]%-allevc.fits}")
 run "${joint_cmd[@]}" "${joint_inputs[@]}"
+recover_prefixes=()
 # Always the fresh native list; an old emllist_fixd_filt.fits is never picked up.
 joint_list="$outdir/emllist.fits"
 [[ -f $joint_list ]] || { echo "Joint cheese wrote no $joint_list" >&2; exit 1; }
@@ -169,8 +193,10 @@ make_mask() {  # EVENT.fits ID_INST
             "bkgregionset=$prefix-bkgregt$suffix.fits" radiusstyle=contour \
             "bkgfraction=${settings[scale]}" "outunit=$unit" verbosity=4
     done
+    recover_prefixes=("$prefix")
     run makemask "imagefile=$prefix-fovimt.fits" "maskfile=$prefix-fovimtmask.fits" \
         "regionfile=$prefix-bkgregtsky.fits" "cheesefile=$prefix-cheeset.fits"
+    recover_prefixes=()
 }
 # Joint MOS masks from cheese are already correct; only pn needs the workaround.
 for event in "$outdir"/pn[SU][0-9][0-9][0-9]-allevc.fits; do make_mask "$event" 1; done

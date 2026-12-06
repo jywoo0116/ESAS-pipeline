@@ -19,7 +19,27 @@ case "$(basename "$0")" in
     cheese)
         if [[ -n ${FAIL_CHEESE:-} ]]; then echo "** edetect_chain: error (TEST), simulated child failure"; fi
         echo "** cheese: warning (TEST), harmless"
-        if [[ " $* " == *" keepinterfiles=yes "* ]]; then touch emllist.fits; fi ;;
+        if [[ " $* " == *" keepinterfiles=yes "* ]]; then touch emllist.fits; fi
+        if [[ -n ${EMPTY_ROWS:-} ]]; then
+            for a in "$@"; do
+                if [[ $a == *file=*-allevc.fits ]]; then
+                    prefix=${a#*=}; prefix=${prefix%-allevc.fits}
+                    python3 "$PRODUCTS" "$EMPTY_ROWS" "$prefix"
+                    echo "** makemask: error (NoREGIONrows), Region file extension has 0 rows"
+                fi
+            done
+            if [[ -n ${EXTRA_ERROR:-} ]]; then echo "** makemask: error (NoInfile), missing"; fi
+        fi ;;
+    makemask)
+        if [[ -n ${EMPTY_ROWS:-} ]]; then
+            for a in "$@"; do
+                if [[ $a == imagefile=* ]]; then
+                    prefix=${a#*=}; prefix=${prefix%-fovimt.fits}
+                    python3 "$PRODUCTS" "$EMPTY_ROWS" "$prefix"
+                    echo "** makemask: error (NoREGIONrows), Region file extension has 0 rows"
+                fi
+            done
+        fi ;;
     merge)
         for a in "$@"; do if [[ $a == outset=* ]]; then touch "${a#outset=}"; fi; done ;;
 esac
@@ -47,7 +67,8 @@ def env(tmp_path):
         (bindir / name).chmod(0o755)
     calls = tmp_path / "calls.log"
     calls.touch()
-    environ = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", CALLS=str(calls))
+    environ = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", CALLS=str(calls),
+                   PRODUCTS=str(ROOT / "tests" / "fake_products.py"))
     obs = tmp_path / "obs"
     obs.mkdir()
 
@@ -164,3 +185,55 @@ def test_invalid_pointing_limit_rejected(env, limit):
     result = run(make_obs(obs, "0001", 1.0), f"maxsep={limit}")
     assert result.returncode != 0 and "finite positive" in result.stderr
     assert names(calls) == [] and not (obs / "mosaic_2-7keV").exists()
+
+
+def cheeset_files(obs):
+    return list(obs.rglob("*-cheeset.fits"))
+
+
+@pytest.mark.parametrize("n", [1, 2])
+def test_verified_empty_regions_recover_with_original_mask(env, n):
+    obs, calls, run = env
+    result = run(*[make_obs(obs, f"000{i}", 1.0 + i) for i in range(n)], EMPTY_ROWS="0")
+    assert result.returncode == 0, result.stderr
+    assert "Recovered" in result.stdout and "Completed" in result.stdout
+    recovered = cheeset_files(obs)
+    assert recovered
+    for path in recovered:   # no exclusions: the coverage mask, unchanged
+        mask = fits.getdata(str(path).replace("-cheeset", "-fovimtmask"))
+        assert (fits.getdata(path) == mask).all()
+
+
+def test_other_error_with_noregionrows_stays_fatal(env):
+    obs, calls, run = env
+    result = run(make_obs(obs, "0001", 1.0), EMPTY_ROWS="0", EXTRA_ERROR="1")
+    assert result.returncode != 0 and "NoInfile" in result.stderr
+    assert "Completed" not in result.stdout and cheeset_files(obs) == []
+    assert "merge" not in names(calls)
+
+
+def test_nonempty_region_is_not_recovered(env):
+    obs, calls, run = env
+    result = run(make_obs(obs, "0001", 1.0), EMPTY_ROWS="2")
+    assert result.returncode != 0 and "NoREGIONrows" in result.stderr
+    assert cheeset_files(obs) == [] and "merge" not in names(calls)
+
+
+def test_helper_copies_mask_and_rejects_bad_inputs(tmp_path):
+    import subprocess, sys
+    helper = ROOT / "utils" / "recover_empty_mask.py"
+    prefix = str(tmp_path / "pnS003")
+    products = ROOT / "tests" / "fake_products.py"
+
+    def call(nerr, rows="0"):
+        subprocess.run([sys.executable, str(products), rows, prefix], check=True)
+        return subprocess.run([sys.executable, str(helper), nerr, prefix], capture_output=True, text=True)
+
+    assert call("1").returncode == 0
+    out = fits.getdata(f"{prefix}-cheeset.fits")
+    assert out[0].sum() == 0 and out[1:].min() == 1   # original coverage values kept
+    (tmp_path / "pnS003-cheeset.fits").unlink()
+    assert call("2").returncode != 0 and not (tmp_path / "pnS003-cheeset.fits").exists()
+    assert call("1", rows="3").returncode != 0 and not (tmp_path / "pnS003-cheeset.fits").exists()
+    (tmp_path / "pnS003-fovimt.fits").unlink()
+    assert subprocess.run([sys.executable, str(helper), "1", prefix], capture_output=True).returncode != 0
