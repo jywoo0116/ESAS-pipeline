@@ -156,3 +156,11 @@ def test_duplicates_rejected_before_processing(env):
     result = run(a, b)
     assert result.returncode != 0 and "Duplicate ObsID" in result.stderr
     assert names(calls) == [] and not (obs / "mosaic_2-7keV").exists()
+
+
+@pytest.mark.parametrize("limit", ["nan", "inf", "0", "-1"])
+def test_invalid_pointing_limit_rejected(env, limit):
+    obs, calls, run = env
+    result = run(make_obs(obs, "0001", 1.0), f"maxsep={limit}")
+    assert result.returncode != 0 and "finite positive" in result.stderr
+    assert names(calls) == [] and not (obs / "mosaic_2-7keV").exists()

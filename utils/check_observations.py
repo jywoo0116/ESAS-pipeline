@@ -11,6 +11,7 @@ Prints the directories ordered by TSTART, one per line, for the cookbook merge.
 """
 import glob
 import itertools
+import math
 import os
 import sys
 
@@ -28,6 +29,8 @@ def read_header(directory):
 
 
 def main(maxsep, directories):
+    if not math.isfinite(maxsep) or maxsep <= 0:
+        sys.exit("maxsep must be a finite positive number of arcminutes")
     paths = [os.path.realpath(d) for d in directories]
     for path in sorted(set(paths)):
         if paths.count(path) > 1:
