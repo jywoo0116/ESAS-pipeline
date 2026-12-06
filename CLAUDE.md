@@ -31,6 +31,16 @@ Keep the code simple: prefer short, readable scripts over long general ones.
 4. Regenerate each observation's masks from the joint source list.
 5. Make quick-look masked/unmasked mosaics (see Conventions).
 
+`mask_sources ELOW_EV EHIGH_EV [OBS_DIRECTORY ...] [PARAM=VALUE ...]` accepts
+one cleaned exposure per instrument per observation. With no directories, use
+the observation selected by `ESAS_init`. Preflight rejects duplicate inputs,
+limits pairwise pointing separation (`maxsep=1` arcmin by default, a pipeline
+choice), and orders observations by time. Joint cheese uses `--noclobber` to
+preserve the merged attitude. Native child errors are fatal; only verified
+zero-row exclusion tables recover by retaining the original coverage mask.
+Synthetic tests run with `python3 -m pytest tests` in an environment containing
+Astropy, NumPy, SciPy, Matplotlib and pytest; SAS is not needed for those tests.
+
 An earlier draft is preserved on branch draft/mask-sources-review; it became
 too long, and the aim is a simpler version.
 
