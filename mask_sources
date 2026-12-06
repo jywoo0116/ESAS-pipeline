@@ -1,28 +1,11 @@
 #!/usr/bin/env bash
-# ESAS cookbook section 5.12: point-source detection and exclusion masks for one
-# or more closely aligned observations, plus quick-look mosaics (cookbook B.4).
-# Source SAS.sh first. Observations are directories containing analysis/, run
-# through filter_gti_evt. Without observation arguments, use the one selected
-# by ESAS_init. Products go to mosaic_<band>keV/ beside the first observation,
-# with diagnostics/ inside; per-observation previews go to each observation's
-# diagnostics/mask_sources/.
-# Before any processing, utils/check_observations.py rejects repeated directories,
-# limits the pairwise pointing separation (maxsep=1 arcmin by default, a pipeline
-# choice) and orders the observations by TSTART, since merge needs set1 earlier.
-# A '** task: error (...)' line stops the run even when the command exits 0.
-#   1. cheese in each observation (its own maps and atthk.fits)
-#   2. merge the cleaned events and attitude files (merge, two at a time)
-#   3. joint cheese on the merged events; --noclobber keeps the merged atthk.fits
-#      (cheese would otherwise regenerate it with atthkgen)
-#   4. rebuild every mask, joint and per observation, from the fresh joint
-#      emllist.fits; pn regions use ID_INST == 1 (helpdesk workaround: our SAS
-#      gives pn masks MOS2's ID). With no source passing the cuts, the coverage
-#      mask is kept as the cheese mask. Cheese's own masks are not used, so its
-#      makemask NoREGIONrows error is ignored in steps 1 and 3.
-# All cheese runs keep their interim files: step 4 needs P-fovimtmask.fits and
-# step 5 P-fovimtexp.fits, which keepinterfiles=no deletes (cookbook 5.12).
-#   5. per-instrument counts / exposure mosaics, unmasked and masked
-#      (quick look: no background subtraction, instruments not combined)
+# Point-source masks for one or more closely aligned observations, with joint
+# detection, plus per-instrument counts/exposure quick-look mosaics.
+# Source SAS.sh first; observations are directories with analysis/ after
+# filter_gti_evt. Steps: 1. cheese per observation; 2. merge events and attitudes
+# (cookbook 10.2, B.4); 3. joint cheese (--noclobber keeps the merged attitude);
+# 4. rebuild all masks from the joint emllist.fits (pn uses ID_INST == 1, the
+# helpdesk workaround); 5. previews and mosaics. Rationale: CLAUDE.md and commits.
 set -euo pipefail
 shopt -s nullglob
 
@@ -148,7 +131,7 @@ done
 run source "$pipeline_dir/ESAS_init.sh" "${observations[0]}"
 run cd "$outdir"
 ignore_error=$noregion run "${cheese_cmd[0]}" --noclobber "${cheese_cmd[@]:1}" "${joint_inputs[@]}"
-joint_list="$outdir/emllist.fits"  # the fresh native list, never an edited copy"
+joint_list="$outdir/emllist.fits"  # the fresh native list, never an edited copy
 
 # 4. Regions and mask for one event list from the joint source list, with
 # cheese's own selection and contour settings and the instrument ID given.
@@ -193,6 +176,7 @@ done
 # 5. Previews of the joint detection, then the quick-look mosaics.
 run python "$pipeline_dir/utils/mask_sources_preview.py" "$diag" "${joint_images[@]}" \
     --label "Joint: ${observations[*]##*/}"
-run python "$pipeline_dir/utils/mosaic.py" "$diag" "${joint_images[@]}"
+run python "$pipeline_dir/utils/mask_sources_preview.py" "$diag" "${joint_images[@]}" --mosaic \
+    --label "Joint: ${observations[*]##*/}"
 printf 'Completed. Joint products in %s; FITS mosaics and previews in %s\n' "$outdir" "$diag"
 printf '%s\n' 'Inspect the exclusion regions and the masked/unmasked mosaics before continuing.'
