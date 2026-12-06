@@ -40,8 +40,7 @@ preserve the merged attitude. All cheese runs keep interim files (step 4 needs
 the coverage masks, step 5 the exposure maps). Native child errors are fatal,
 except cheese's own makemask NoREGIONrows, since step 4 rebuilds every mask;
 there an empty region keeps the coverage mask. CI only checks shell and Python
-syntax. The earlier 24-test result belongs to a previous commit (since
-removed); validation of the current revision is the native run on Palmetto.
+syntax; validate pipeline behavior with native runs on Palmetto.
 
 An earlier draft is preserved on tag archive/mask-sources-review; it became
 too long, and the aim is a simpler version.
