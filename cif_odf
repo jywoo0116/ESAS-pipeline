@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# ESAS calibration index and ODF summary setup.
+# Logs and command records are overwritten on reruns.
+set -euo pipefail
+
+source "$(dirname -- "${BASH_SOURCE[0]}")/utils/pipeline_env.sh"
+cd -- "$ESAS_ANALYSIS_DIR"
+log_dir="$ESAS_DIAG_DIR/cif_odf"
+mkdir -p -- "$log_dir"
+logfile="$log_dir/cif_odf.log"
+commands="$log_dir/commands.sh"
+
+cif_cmd=(cifbuild withccfpath=no analysisdate=now category=XMMCCF
+         "calindexset=$SAS_CCF" fullpath=yes)
+odf_cmd=(odfingest "odfdir=$SAS_ODF" "outdir=$SAS_ODF")
+
+printf '#!/usr/bin/env bash\nset -euo pipefail\ncd %q\n' "$ESAS_ANALYSIS_DIR" > "$commands"
+printf '%q ' "${cif_cmd[@]}" >> "$commands"
+printf '> %q 2>&1\n' "$logfile" >> "$commands"
+printf '%q ' "${odf_cmd[@]}" >> "$commands"
+printf '>> %q 2>&1\n' "$logfile" >> "$commands"
+
+printf 'Creating calibration index and ODF summary; log: %s\n' "$logfile"
+"${cif_cmd[@]}" > "$logfile" 2>&1
+"${odf_cmd[@]}" >> "$logfile" 2>&1
+printf 'Completed. Commands: %s\n' "$commands"
+printf '%s\n' 'Next: review cif_odf.log for calibration or ODF errors, then run procs.'

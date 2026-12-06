@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# ESAS cookbook section 5.8: unfiltered detector-coordinate count images.
+# Initialize SAS.sh and ESAS_init.sh before invoking this script.
+# Run from any directory after initializing the observation (energy in eV):
+#   initial_diag 300 1000
+#   initial_diag 2000 7000 mos1S001.fits mos2S002.fits pnS003.fits pnS003-oot.fits
+# Without file arguments, discover mos1/mos2/pn event files renamed as in the
+# cookbook: mos1S001.fits, pnS003-oot.fits, etc. Supports S/U exposure numbers.
+# Explicit file arguments must have basenames beginning mos1, mos2, or pn;
+# these prefixes determine the instrument-specific selection expression.
+# ESAS_ANALYSIS_DIR specifies the analysis directory. Relative event
+# filenames are interpreted from that directory; absolute paths are also valid.
+# No exposure correction, background subtraction, or pn OOT scaling is applied.
+# Each invocation creates a unique output directory and records its commands.
+# Also renders preview.png using Python with Astropy, NumPy, and Matplotlib.
+set -euo pipefail
+
+usage() {
+    printf 'Usage: %s ELOW_EV EHIGH_EV [EVENT.fits ...]\n' "${0##*/}"
+    printf 'Initialize SAS and the observation first; the script changes to the analysis directory.\n'
+    printf 'Default inputs: mos[12][SU]NNN.fits, pn[SU]NNN.fits, pn[SU]NNN-oot.fits\n'
+    printf 'Explicit inputs must start with mos1, mos2, or pn; relative paths are relative to the analysis directory.\n'
+    printf 'Output: $ESAS_DIAG_DIR/initial_diag/<energy-band>.<run-id>/\n'
+}
+if [[ ${1:-} == -h || ${1:-} == --help ]]; then
+    usage
+    exit 0
+fi
+if [[ $# -lt 2 || ! $1 =~ ^[0-9]{1,6}$ || ! $2 =~ ^[0-9]{1,6}$ ]]; then
+    usage >&2
+    exit 1
+fi
+elow=$((10#$1))
+ehigh=$((10#$2))
+shift 2
+if (( elow <= 0 || ehigh <= elow )); then
+    echo 'Require 0 < ELOW_EV < EHIGH_EV' >&2
+    exit 1
+fi
+pipeline_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+source "$pipeline_dir/utils/pipeline_env.sh"
+cd -- "$ESAS_ANALYSIS_DIR"
+if (( $# )); then
+    events=("$@")
+else
+    shopt -s nullglob
+    events=(mos[12][SU][0-9][0-9][0-9].fits pn[SU][0-9][0-9][0-9].fits pn[SU][0-9][0-9][0-9]-oot.fits)
+    shopt -u nullglob
+fi
+if (( ${#events[@]} == 0 )); then
+    echo "No cookbook-style event files found in $ESAS_ANALYSIS_DIR; pass explicit filenames or check ESAS_init." >&2
+    exit 1
+fi
+declare -A seen=()
+for event in "${events[@]}"; do
+    [[ -f $event && -r $event ]] || { echo "Missing or unreadable input: $event" >&2; exit 1; }
+    base=${event##*/}
+    case "$base" in
+        mos1*.fits|mos2*.fits|pn*.fits) ;;
+        *) echo "Cannot identify instrument from $base; use a mos1, mos2, or pn prefix and .fits extension." >&2; exit 1 ;;
+    esac
+    [[ ! ${seen[$base]+exists} ]] || { echo "Duplicate output basename: $base" >&2; exit 1; }
+    seen[$base]=1
+done
+
+# mktemp creates a new directory atomically, preserving all previous outputs.
+mkdir -p -- "$ESAS_DIAG_DIR/initial_diag"
+outdir=$(mktemp -d "$ESAS_DIAG_DIR/initial_diag/${elow}-${ehigh}eV.XXXXXX")
+exec 3> "$outdir/commands.sh"
+printf '#!/usr/bin/env bash\nset -euo pipefail\n# Requires initialized SAS/ESAS environment.\ncd %q\n' "$ESAS_ANALYSIS_DIR" >&3
+printf 'Output directory: %s\n' "$outdir"
+
+for event in "${events[@]}"; do
+    name=${event##*/}
+    name=${name%.fits}
+    if [[ $name == mos* ]]; then
+        selection='(PATTERN<=12)&&((FLAG & 0x766aa000)==0)'
+    else
+        selection='(PATTERN<=4)&&(#XMMEA_EP)'
+    fi
+    image="$outdir/$name-diag-det-unfilt-$elow-$ehigh.fits"
+    logfile="$outdir/$name-evselect.log"
+    cmd=(evselect -c "table=$event" withimageset=yes
+         "imageset=$image" filtertype=expression
+         "expression=(PI in [$elow:$ehigh])&&$selection"
+         ignorelegallimits=yes imagebinning=imageSize
+         xcolumn=DETX ximagesize=780 ximagemax=19500 ximagemin=-19499
+         ycolumn=DETY yimagesize=780 yimagemax=19500 yimagemin=-19499)
+    printf '%q ' "${cmd[@]}" >&3
+    printf '> %q 2>&1\n' "$logfile" >&3
+    printf 'Creating %s\n' "${image##*/}"
+    if ! "${cmd[@]}" > "$logfile" 2>&1; then
+        printf 'evselect failed; see %s\n' "$logfile" >&2
+        exit 1
+    fi
+done
+preview=(python "$pipeline_dir/utils/initial_diag_preview.py" "$outdir" "$elow" "$ehigh")
+printf '%q ' "${preview[@]}" >&3
+printf '> %q 2>&1\n' "$outdir/preview.log" >&3
+if ! "${preview[@]}" > "$outdir/preview.log" 2>&1; then
+    printf 'FITS images created, but preview rendering failed; see %s\n' "$outdir/preview.log" >&2
+    exit 1
+fi
+printf 'Completed: %s\n' "$outdir"
+printf '%s\n' 'Inspect the FITS images and preview for detector artifacts, unusual CCD brightness, and background structure; when satisfied, run filter_gti_evt.'

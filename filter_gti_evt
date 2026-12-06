@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# ESAS cookbook section 5.10: soft proton screening and event-quality filtering.
+# Source SAS.sh and initialize the observation with ESAS_init first.
+# Runs in analysis/. Existing filtering products are overwritten on reruns.
+# Diagnostics share $ESAS_DIAG_DIR/filter_gti_evt/ (no per-exposure directories).
+# Defaults follow the cookbook; processing parameters accept key=value overrides.
+# Event files use cookbook names, including MOS/pn S and U exposures.
+set -euo pipefail
+
+usage() {
+    printf 'Usage: %s [PARAM=VALUE ...] [EVENT.fits ...]\n' "${0##*/}"
+    printf 'Examples:\n  filter_gti_evt\n  filter_gti_evt allowsigma=2.5 smooth=25\n'
+    printf '  filter_gti_evt mos_rangescale=10 pn_rangescale=25 mos1U002.fits pnS003.fits\n'
+    printf 'Defaults: elow=2500 ehigh=8500 method=histogram withsmoothing=yes smooth=51\n'
+    printf '          allowsigma=3.0 keepinterfiles=no; MOS rangescale=6.0, pn=15.0\n'
+    printf 'Other espfilt processing parameters are passed through as key=value.\n'
+    printf 'rangescale overrides both instruments; mos_rangescale/pn_rangescale set them separately.\n'
+    printf 'Inputs are autodiscovered if omitted; each pn input requires its matching -oot.fits.\n'
+    printf 'eventfile, withoot and ootfile are managed from the input names.\n'
+    printf 'Applies MOS/pn FLAG cuts after espfilt, including pn OOT events.\n'
+    printf 'Final event names remain *-allevc.fits and *-allevcoot.fits.\n'
+}
+if [[ ${1:-} == --help || ${1:-} == -h ]]; then usage; exit 0; fi
+pipeline_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+source "$pipeline_dir/utils/pipeline_env.sh"
+cd -- "$ESAS_ANALYSIS_DIR"
+diag_dir="$ESAS_DIAG_DIR/filter_gti_evt"
+declare -A settings=([elow]=2500 [ehigh]=8500 [method]=histogram
+    [withsmoothing]=yes [smooth]=51 [allowsigma]=3.0 [keepinterfiles]=no)
+mos_rangescale=6.0
+pn_rangescale=15.0
+events=()
+for arg in "$@"; do
+    if [[ $arg == *=* ]]; then
+        key=${arg%%=*}; value=${arg#*=}
+        case "$key" in
+            mos_rangescale) mos_rangescale=$value ;;
+            pn_rangescale) pn_rangescale=$value ;;
+            eventfile|withoot|ootfile) echo "Pass event filenames instead of $key." >&2; exit 1 ;;
+            *)
+                [[ $key =~ ^[a-z][a-z0-9]*$ ]] || { echo "Invalid parameter: $key" >&2; exit 1; }
+                settings[$key]=$value ;;
+        esac
+    else
+        events+=("$arg")
+    fi
+done
+if (( ${#events[@]} == 0 )); then
+    shopt -s nullglob
+    events=(mos[12][SU][0-9][0-9][0-9].fits pn[SU][0-9][0-9][0-9].fits)
+    shopt -u nullglob
+fi
+(( ${#events[@]} )) || { echo "No unfiltered event lists found in $ESAS_ANALYSIS_DIR." >&2; exit 1; }
+for event in "${events[@]}"; do
+    [[ $event =~ ^(mos[12]|pn)[SU][0-9]{3}\.fits$ ]] || {
+        echo "Use cookbook-style event filenames: $event" >&2; exit 1;
+    }
+done
+mkdir -p -- "$diag_dir"
+printf '#!/usr/bin/env bash\nset -euo pipefail\ncd %q\n' "$ESAS_ANALYSIS_DIR" > "$diag_dir/commands.sh"
+
+# Verify the output before replacing the original; record all commands.
+filter_flags() {
+    local input=$1 mask=$2
+    local output="${input%.fits}-new.fits"
+    local flag_log="$diag_dir/${input%.fits}-flag.log"
+    local -a flag_cmd=(evselect "table=$input" "expression=((FLAG & $mask)==0)"
+        filtertype=expression keepfilteroutput=yes "filteredset=$output")
+    local -a check_cmd=(python "$pipeline_dir/utils/filter_gti_evt_check.py" "$input" "$output" "$mask")
+    printf '%q ' "${flag_cmd[@]}" >> "$diag_dir/commands.sh"
+    printf '> %q 2>&1\n' "$flag_log" >> "$diag_dir/commands.sh"
+    printf '%q ' "${check_cmd[@]}" >> "$diag_dir/commands.sh"
+    printf '>> %q 2>&1\n' "$flag_log" >> "$diag_dir/commands.sh"
+    printf 'mv -f -- %q %q\n' "$output" "$input" >> "$diag_dir/commands.sh"
+    printf 'Filtering FLAGs in %s; log: %s\n' "$input" "$flag_log"
+    "${flag_cmd[@]}" > "$flag_log" 2>&1
+    "${check_cmd[@]}" >> "$flag_log" 2>&1
+    mv -f -- "$output" "$input"
+}
+
+for event in "${events[@]}"; do
+    prefix=${event%.fits}
+    scale=$mos_rangescale
+    oot=(withoot=no)
+    if [[ $prefix == pn* ]]; then
+        scale=$pn_rangescale
+        oot=(withoot=yes "ootfile=$prefix-oot.fits")
+    fi
+    cmd=(espfilt "eventfile=$event")
+    if [[ ! ${settings[rangescale]+set} ]]; then cmd+=("rangescale=$scale"); fi
+    for key in "${!settings[@]}"; do cmd+=("$key=${settings[$key]}"); done
+    cmd+=("${oot[@]}")
+    logfile="$diag_dir/$prefix-espfilt.log"
+    printf '%q ' "${cmd[@]}" >> "$diag_dir/commands.sh"
+    printf '> %q 2>&1\n' "$logfile" >> "$diag_dir/commands.sh"
+    printf 'Screening %s; log: %s\n' "$event" "$logfile"
+    "${cmd[@]}" > "$logfile" 2>&1
+
+    if [[ $prefix == pn* ]]; then
+        filter_flags "$prefix-allevc.fits" 0x762a097c
+        filter_flags "$prefix-allevcoot.fits" 0x762a097c
+    else
+        filter_flags "$prefix-allevc.fits" 0x766aa000
+    fi
+
+    # Move only diagnostic images and light curves. Leave ALL event lists
+    # (including corner events) and GTI products in analysis for later tasks.
+    for suffix in allimc.fits corimc.fits fovlc.fits corlc.fits \
+                  allim.fits corim.fits fovim.fits; do
+        if [[ -f $prefix-$suffix ]]; then mv -f -- "$prefix-$suffix" "$diag_dir/"; fi
+    done
+    # The ratio method may not produce a histogram QDP file.
+    if [[ ${settings[method]} == histo || ${settings[method]} == histogram ]]; then
+        mv -f -- "$prefix-hist.qdp" "$diag_dir/"
+        (
+            cd -- "$diag_dir"
+            printf 'hardcopy %s-hist.png/png\nquit\n' "$prefix" > "$prefix-render.commands"
+            printf 'cd %q\nPGPLOT_TYPE=/null qdp %q < %q > %q 2>&1\ncd %q\n' \
+                "$diag_dir" "$prefix-hist.qdp" "$prefix-render.commands" "$prefix-qdp.log" \
+                "$ESAS_ANALYSIS_DIR" >> commands.sh
+            PGPLOT_TYPE=/null qdp "$prefix-hist.qdp" < "$prefix-render.commands" > "$prefix-qdp.log" 2>&1
+        )
+    fi
+done
+printf 'Completed. Review diagnostics in %s\n' "$diag_dir"
+printf '%s\n' 'Inspect the count-rate histograms, light curves, and FOV/corner images for residual soft protons, and check the FLAG logs; when satisfied, run mask_sources ELOW_EV EHIGH_EV for point-source detection and masking.'

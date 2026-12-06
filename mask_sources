@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# ESAS cookbook section 5.12: point-source detection and exclusion masks.
+# Run after SAS initialization, ESAS_init, and filter_gti_evt.
+# FITS products stay in analysis/; logs and PNGs go to diagnostics/mask_sources/.
+set -euo pipefail
+
+usage() {
+    printf 'Usage: %s ELOW_EV EHIGH_EV [PARAM=VALUE ...]\n' "${0##*/}"
+    printf 'Examples:\n  mask_sources 2000 7000\n'
+    printf '  mask_sources 2000 7000 mlmin=20 scale=0.5\n'
+    printf '  mask_sources "300 2000" "1000 7000" ratesoft=0.2 ratehard=0.2\n'
+    printf 'Defaults: scale=0.4 mlmin=15 ratetotal=0.2 dist=50 keepinterfiles=no.\n'
+    printf 'Autodiscovers one cleaned event list per detector, including S/U exposures.\n'
+    printf 'Select inputs with mos1file=, mos2file=, pnfile= and pnootfile=; an empty value omits a detector.\n'
+    printf 'Other cheese parameters can be supplied as key=value.\n'
+}
+if [[ ${1:-} == --help || ${1:-} == -h ]]; then usage; exit 0; fi
+if (( $# < 2 )); then usage >&2; exit 1; fi
+pipeline_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+source "$pipeline_dir/utils/pipeline_env.sh"
+cd -- "$ESAS_ANALYSIS_DIR"
+diag_dir="$ESAS_DIAG_DIR/mask_sources"
+declare -A settings=([elowlist]="$1" [ehighlist]="$2" [scale]=0.4
+    [mlmin]=15 [ratetotal]=0.2 [ratesoft]=0.2 [ratehard]=0.2
+    [dist]=50 [keepinterfiles]=no)
+shift 2
+for arg in "$@"; do
+    [[ $arg == *=* && ${arg%%=*} =~ ^[a-z][a-z0-9]*$ ]] || {
+        echo "Expected PARAM=VALUE: $arg" >&2; exit 1;
+    }
+    settings[${arg%%=*}]=${arg#*=}
+done
+
+shopt -s nullglob
+for instrument in mos1 mos2 pn; do
+    key=${instrument}file
+    if [[ ! ${settings[$key]+set} ]]; then
+        candidates=("$instrument"[SU][0-9][0-9][0-9]-allevc.fits)
+        if (( ${#candidates[@]} > 1 )); then
+            echo "Multiple $instrument exposures: select one with $key=FILE." >&2; exit 1
+        fi
+        settings[$key]=${candidates[0]:-}
+    fi
+done
+shopt -u nullglob
+if [[ -n ${settings[pnfile]} && ! ${settings[pnootfile]+set} ]]; then
+    settings[pnootfile]=${settings[pnfile]%-allevc.fits}-allevcoot.fits
+fi
+
+mkdir -p -- "$diag_dir"
+cmd=(cheese)
+for key in "${!settings[@]}"; do cmd+=("$key=${settings[$key]}"); done
+commands="$diag_dir/commands.sh"
+printf '#!/usr/bin/env bash\nset -euo pipefail\ncd %q\n' "$ESAS_ANALYSIS_DIR" > "$commands"
+printf '%q ' "${cmd[@]}" >> "$commands"
+printf '> %q 2>&1\n' "$diag_dir/cheese.log" >> "$commands"
+printf 'Detecting point sources; log: %s\n' "$diag_dir/cheese.log"
+"${cmd[@]}" > "$diag_dir/cheese.log" 2>&1
+
+read -r -a energies <<< "${settings[elowlist]}"
+bands=(t)
+if (( ${#energies[@]} == 2 )); then bands=(s h); fi
+images=()
+for instrument in mos1 mos2 pn; do
+    event=${settings[${instrument}file]}
+    [[ -n $event ]] || continue
+    prefix=${event##*/}
+    prefix=${prefix%-allevc.fits}
+    for band in "${bands[@]}"; do images+=("$prefix-fovim$band.fits"); done
+done
+preview=(python "$pipeline_dir/utils/mask_sources_preview.py" "$diag_dir" "${images[@]}")
+printf '%q ' "${preview[@]}" >> "$commands"
+printf '> %q 2>&1\n' "$diag_dir/preview.log" >> "$commands"
+"${preview[@]}" > "$diag_dir/preview.log" 2>&1
+printf 'Completed. Review previews and logs in %s\n' "$diag_dir"
+printf '%s\n' 'Inspect the sky images and masks for missed point sources or masking of the extended target; when satisfied, proceed to source/background spectra and image extraction.'
