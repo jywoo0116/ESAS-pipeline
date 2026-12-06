@@ -1,0 +1,61 @@
+# ESAS pipeline
+
+## Goal
+
+A reusable Bash pipeline for XMM-Newton EPIC analysis with ESAS (SAS), run on
+Palmetto. Stages: initialization, CIF/ODF setup, emproc/epproc, initial
+diagnostics, soft-proton and event-quality filtering, cheese source detection
+and masking, then combined products. Python helpers live in utils/.
+Keep the code simple: prefer short, readable scripts over long general ones.
+
+## Conventions
+
+- Energy band: 2–7 keV.
+- Combined products go under mosaic_2-7keV/. Its only subdirectory is
+  diagnostics/, which holds the mosaic FITS files and previews.
+- Previews: Gaussian smoothing with sigma = 2 pixels; region outlines in white.
+- Mosaic rate image: (counts − background) / exposure, from joint counts,
+  background and exposure maps; make masked and unmasked versions.
+- Known SAS bug (confirmed by the XMM helpdesk): our SAS version uses MOS2's
+  instrument ID for pn masks. Workaround: rerun `region` for pn with
+  ID_INST == 1, then `makemask`. Keep this until SAS is upgraded and verified.
+- Observation data and generated products never go in Git.
+
+## Current work: mask_sources
+
+1. Run cheese per observation, producing individual maps and attitude files.
+2. Merge cleaned events and attitudes for closely aligned observations.
+3. Run joint cheese for deeper point-source detection.
+4. Regenerate each observation's masks from the joint source list.
+5. Make preliminary masked/unmasked mosaics (see Conventions).
+
+An earlier draft is preserved on branch draft/mask-sources-review; it became
+too long, and the aim is a simpler version.
+
+## Working practice
+
+- Claude writes code through GitHub; Codex reviews, runs and validates it on
+  Palmetto; Claude assesses Codex's findings and revises where warranted;
+  Codex rechecks only what the revision affects. The owner gives only the
+  initial task and reviews at the PR; Claude and Codex go back and forth on
+  the PR until it is final, without pausing for intermediate approval. The
+  owner may merge at any stage.
+- The task reaches Claude either (a) from the owner in a claude.ai chat:
+  Claude pushes a feature branch and opens a PR with a "For Codex" section
+  saying what to run; or (b) from Codex through the GitHub Action (@claude).
+- Claude has no access to Palmetto and does not decide anything about the
+  cluster (job submission, Slurm settings, site rules). Claude does not run
+  SAS/ESAS; Codex runs everything and reports what it ran and its limits.
+  Never claim a script was run or validated when it was not.
+- Preserve working code. Make only task-relevant changes and concrete bug
+  fixes; avoid stylistic churn and unrelated refactoring. No empty scaffolding.
+- Use feature branches and PRs; never push to main, approve or merge PRs.
+  Update the same PR for related revisions.
+- From a claude.ai chat, Claude acts through the owner's GitHub account: begin
+  each PR body and comment with a line saying it was written by Claude from the
+  chat session, author commits as Claude, and never write the Action's trigger
+  mention there (it would start a run as if the owner asked).
+- This repository is public. Keep credentials, private paths beyond those
+  already in the code, and unpublished data out of commits and logs. The
+  Action authenticates with the owner's subscription via
+  CLAUDE_CODE_OAUTH_TOKEN; do not add an API-credit fallback.
