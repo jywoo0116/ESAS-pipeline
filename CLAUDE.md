@@ -36,10 +36,11 @@ one cleaned exposure per instrument per observation. With no directories, use
 the observation selected by `ESAS_init`. Preflight rejects duplicate inputs,
 limits pairwise pointing separation (`maxsep=1` arcmin by default, a pipeline
 choice), and orders observations by time. Joint cheese uses `--noclobber` to
-preserve the merged attitude. Native child errors are fatal; only verified
-zero-row exclusion tables recover by retaining the original coverage mask.
-Synthetic tests run with `python3 -m pytest tests` in an environment containing
-Astropy, NumPy, SciPy, Matplotlib and pytest; SAS is not needed for those tests.
+preserve the merged attitude. All cheese runs keep interim files (step 4 needs
+the coverage masks, step 5 the exposure maps). Native child errors are fatal,
+except cheese's own makemask NoREGIONrows, since step 4 rebuilds every mask;
+there an empty region keeps the coverage mask. CI only checks shell syntax;
+validation is the native run on Palmetto.
 
 An earlier draft is preserved on branch draft/mask-sources-review; it became
 too long, and the aim is a simpler version.

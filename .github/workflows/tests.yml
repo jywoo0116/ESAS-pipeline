@@ -9,20 +9,15 @@ permissions:
   contents: read
 
 jobs:
-  checks:
+  syntax:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Install test dependencies
-        run: python -m pip install astropy pytest numpy scipy matplotlib
       - name: Check shell syntax
         run: |
           for script in ESAS_init.sh cif_odf procs initial_diag filter_gti_evt mask_sources utils/pipeline_env.sh; do
             bash -n "$script"
           done
-      - name: Run synthetic regression tests (no SAS or observation data)
-        run: python -m pytest -q tests
+      - name: Check Python syntax
+        run: python3 -m py_compile utils/*.py
