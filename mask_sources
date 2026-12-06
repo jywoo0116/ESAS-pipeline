@@ -6,6 +6,12 @@
 # by ESAS_init. Products go to mosaic_<band>keV/ beside the first observation,
 # with diagnostics/ inside; per-observation previews go to each observation's
 # diagnostics/mask_sources/.
+# Before any processing the observations are checked (utils/check_observations.py):
+# no repeated directory or ObsID, pairwise pointing separation <= maxsep (default
+# 1 arcmin; a pipeline default, not a SAS rule; set maxsep=ARCMIN), and they are
+# ordered by TSTART (not by ObsID) for the merge. A cheese child task that prints
+# a fatal '** task: error (...)' record stops the run even if cheese exits 0. The
+# joint list is always the fresh emllist.fits; curated lists are not used.
 #   1. cheese in each observation (its own maps and atthk.fits)
 #   2. merge the cleaned events and attitude files (merge, two at a time)
 #   3. joint cheese on the merged events; it uses the merged atthk.fits and
@@ -21,6 +27,7 @@ usage() {
     printf 'Usage: %s ELOW_EV EHIGH_EV [OBS_DIRECTORY ...] [PARAM=VALUE ...]\n' "${0##*/}"
     printf 'Example: %s 2000 7000 obs/0123456789 obs/0123456790 mlmin=20\n' "${0##*/}"
     printf 'One energy band. Defaults: scale=0.4 mlmin=15 ratetotal=0.2 dist=50 keepinterfiles=no\n'
+    printf 'maxsep=1 (arcmin) limits the pointing separation between observations.\n'
     printf '(the joint cheese run always uses keepinterfiles=yes).\n'
     printf 'Other cheese parameters can be supplied as key=value; input files are discovered.\n'
 }
@@ -30,6 +37,7 @@ elow=$((10#$1)); ehigh=$((10#$2)); shift 2
 (( elow > 0 && ehigh > elow )) || { echo 'Require 0 < ELOW_EV < EHIGH_EV.' >&2; exit 1; }
 pipeline_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 declare -A settings=([scale]=0.4 [mlmin]=15 [ratetotal]=0.2 [dist]=50 [keepinterfiles]=no)
+maxsep=1
 observations=()
 for arg in "$@"; do
     if [[ $arg == *=* ]]; then
@@ -39,6 +47,7 @@ for arg in "$@"; do
                 echo "$key is set from the observations and energy arguments." >&2; exit 1 ;;
         esac
         [[ $key =~ ^[a-z][a-z0-9]*$ ]] || { echo "Invalid parameter: $key" >&2; exit 1; }
+        if [[ $key == maxsep ]]; then maxsep=${arg#*=}; continue; fi
         settings[$key]=${arg#*=}
     else
         [[ -d $arg/analysis ]] || { echo "No analysis/ directory in $arg" >&2; exit 1; }
@@ -49,6 +58,8 @@ if (( ${#observations[@]} == 0 )); then
     source "$pipeline_dir/utils/pipeline_env.sh"
     observations=("$(cd -- "$ESAS_ANALYSIS_DIR/.." && pwd -P)")
 fi
+mapfile -t observations < <(python3 "$pipeline_dir/utils/check_observations.py" "$maxsep" "${observations[@]}")
+(( ${#observations[@]} )) || exit 1
 
 band=$(awk -v a="$elow" -v b="$ehigh" 'BEGIN { printf "%g-%g", a / 1000, b / 1000 }')
 outdir="$(dirname -- "${observations[0]}")/mosaic_${band}keV"
@@ -65,7 +76,14 @@ run() {
     printf '%q ' "$@" >> "$commands"
     printf '>> %q 2>&1\n' "$log" >> "$commands"
     printf 'Running %s\n' "$*" | cut -c1-120
+    local start
+    start=$(stat -c %s -- "$log")
     "$@" >> "$log" 2>&1
+    # cheese can return 0 after a child SAS task failed: look for '** task: error (...)'
+    # only in the output this command just appended (stale logs/products are ignored).
+    if tail -c +$((start + 1)) -- "$log" | grep -E '^\*\* [A-Za-z0-9_.-]+: error \(' >&2; then
+        echo "SAS reported a fatal error in: $* (see $log)" >&2; exit 1
+    fi
 }
 
 cheese_cmd=(cheese "elowlist=$elow" "ehighlist=$ehigh")
@@ -132,9 +150,9 @@ for key in "${!settings[@]}"; do
     if [[ $key != keepinterfiles ]]; then joint_cmd+=("$key=${settings[$key]}"); fi
 done
 run "${joint_cmd[@]}" "${joint_inputs[@]}"
-# Cookbook B.4 applies cheese's emllist_fixd_filt.fits to the observations.
-joint_list="$outdir/emllist_fixd_filt.fits"
-if [[ ! -f $joint_list ]]; then joint_list="$outdir/emllist.fits"; fi
+# Always the fresh native list; an old emllist_fixd_filt.fits is never picked up.
+joint_list="$outdir/emllist.fits"
+[[ -f $joint_list ]] || { echo "Joint cheese wrote no $joint_list" >&2; exit 1; }
 printf 'Joint source list: %s\n' "$joint_list" | tee -a "$log"
 
 # 4. Regions and mask for one event list from the joint source list, with

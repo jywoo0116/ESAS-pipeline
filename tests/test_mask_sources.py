@@ -1,0 +1,158 @@
+"""Control-flow tests for mask_sources with stand-in SAS commands.
+
+No SAS and no real observation data: synthetic FITS files carry only the EVENTS
+header keys the preflight reads, and cheese/merge/region/makemask/python are
+shell stand-ins that log their calls to $CALLS.  Run: python3 -m pytest tests
+"""
+import os
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+from astropy.io import fits
+
+ROOT = Path(__file__).resolve().parent.parent
+FAKE = """#!/usr/bin/env bash
+echo "$(basename "$0") $*" >> "$CALLS"
+case "$(basename "$0")" in
+    cheese)
+        if [[ -n ${FAIL_CHEESE:-} ]]; then echo "** edetect_chain: error (TEST), simulated child failure"; fi
+        echo "** cheese: warning (TEST), harmless"
+        if [[ " $* " == *" keepinterfiles=yes "* ]]; then touch emllist.fits; fi ;;
+    merge)
+        for a in "$@"; do if [[ $a == outset=* ]]; then touch "${a#outset=}"; fi; done ;;
+esac
+exit 0
+"""
+
+
+def make_obs(base, obsid, tstart, ra=10.0, dec=-5.0):
+    analysis = base / obsid / "analysis"
+    analysis.mkdir(parents=True)
+    header = fits.Header({"OBS_ID": obsid, "TSTART": tstart, "RA_PNT": ra, "DEC_PNT": dec})
+    for name in ("mos1S001-allevc.fits", "pnS003-allevc.fits"):
+        fits.HDUList([fits.PrimaryHDU(), fits.BinTableHDU(name="EVENTS", header=header)]).writeto(analysis / name)
+    (analysis / "pnS003-allevcoot.fits").touch()
+    (analysis / "atthk.fits").touch()
+    return base / obsid
+
+
+@pytest.fixture
+def env(tmp_path):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    for name in ("cheese", "merge", "region", "makemask", "python"):
+        (bindir / name).write_text(FAKE)
+        (bindir / name).chmod(0o755)
+    calls = tmp_path / "calls.log"
+    calls.touch()
+    environ = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", CALLS=str(calls))
+    obs = tmp_path / "obs"
+    obs.mkdir()
+
+    def run(*args, **extra):
+        return subprocess.run(["bash", str(ROOT / "mask_sources"), "2000", "7000", *map(str, args)],
+                              env={**environ, **extra}, capture_output=True, text=True, cwd=tmp_path)
+
+    return obs, calls, run
+
+
+def names(calls):
+    return [line.split()[0] for line in calls.read_text().splitlines()]
+
+
+@pytest.mark.parametrize("n", [1, 2, 3])
+def test_one_two_three_observations(env, n):
+    obs, calls, run = env
+    dirs = [make_obs(obs, f"000{i}", 1000.0 + i) for i in range(n)]
+    result = run(*dirs)
+    assert result.returncode == 0, result.stderr
+    assert "Completed" in result.stdout
+    # per-obs cheese, one joint cheese, merges (attitude + 2 event + pnoot chains)
+    assert names(calls).count("cheese") == n + 1
+    assert names(calls).count("merge") == (n - 1) * 4
+    assert names(calls).count("region") > 0 and names(calls).count("makemask") > 0
+    assert (obs / "mosaic_2-7keV" / "diagnostics").is_dir()
+
+
+def test_merge_in_time_order_not_obsid_order(env):
+    obs, calls, run = env
+    late = make_obs(obs, "0001", 5000.0)   # lowest ObsID but observed last
+    early = make_obs(obs, "0002", 1000.0)
+    assert run(late, early).returncode == 0
+    first_merge = next(l for l in calls.read_text().splitlines() if l.startswith("merge"))
+    assert f"set1={early}/" in first_merge and f"set2={late}/" in first_merge
+
+
+def test_child_error_with_exit_zero_stops_before_regions(env):
+    obs, calls, run = env
+    dirs = [make_obs(obs, "0001", 1.0), make_obs(obs, "0002", 2.0)]
+    out = obs / "mosaic_2-7keV"
+    out.mkdir()
+    for stale in ("emllist.fits", "emllist_fixd_filt.fits", "pnS003-fovimt.fits"):
+        (out / stale).touch()   # stale products from an earlier run must not rescue it
+    result = run(*dirs, FAIL_CHEESE="1")
+    assert result.returncode != 0
+    assert "edetect_chain: error (TEST)" in result.stderr
+    assert "Completed" not in result.stdout
+    assert set(names(calls)) == {"cheese"} and names(calls).count("cheese") == 1
+    assert (out / "emllist_fixd_filt.fits").exists()   # unrelated files preserved
+
+
+def test_warnings_are_not_fatal_and_old_output_is_not_rescanned(env):
+    obs, calls, run = env
+    assert run(make_obs(obs, "0001", 1.0)).returncode == 0
+    # Second run: the log is reset, and "error" text from an old run cannot linger.
+    log = obs / "mosaic_2-7keV" / "diagnostics" / "mask_sources.log"
+    log.write_text("** cheese: error (OLD), from an earlier run\n")
+    assert run(obs / "0001").returncode == 0
+
+
+def test_stale_curated_list_is_ignored(env):
+    obs, calls, run = env
+    out = obs / "mosaic_2-7keV"
+    out.mkdir()
+    (out / "emllist_fixd_filt.fits").touch()
+    assert run(make_obs(obs, "0001", 1.0)).returncode == 0
+    regions = [l for l in calls.read_text().splitlines() if l.startswith("region")]
+    assert regions and all("emllist.fits:SRCLIST" in l for l in regions)
+    assert not any("fixd_filt" in l for l in regions)
+
+
+def test_missing_native_list_stops(env):
+    obs, calls, run = env
+    out = obs / "mosaic_2-7keV"
+    out.mkdir()
+    (out / "emllist_fixd_filt.fits").touch()
+    # a cheese that writes nothing: the stale curated list must not be used instead
+    (obs.parent / "bin" / "cheese").write_text("#!/usr/bin/env bash\necho \"cheese $*\" >> \"$CALLS\"\n")
+    result = run(make_obs(obs, "0001", 1.0))
+    assert result.returncode != 0 and "emllist.fits" in result.stderr
+    assert "region" not in names(calls)
+
+
+def test_pointing_separation_checked_before_processing(env):
+    obs, calls, run = env
+    a = make_obs(obs, "0001", 1.0, ra=10.0, dec=0.0)
+    b = make_obs(obs, "0002", 2.0, ra=10.0, dec=0.05)   # 3 arcmin apart
+    result = run(a, b)
+    assert result.returncode != 0 and "maxsep" in result.stderr
+    assert names(calls) == [] and not (obs / "mosaic_2-7keV").exists()
+    assert run(a, b, "maxsep=5").returncode == 0   # limit is configurable
+
+
+def test_duplicates_rejected_before_processing(env):
+    obs, calls, run = env
+    a = make_obs(obs, "0001", 1.0)
+    alias = obs / "alias"
+    alias.symlink_to(a)
+    result = run(a, alias)
+    assert result.returncode != 0 and "Duplicate observation directory" in result.stderr
+    b = make_obs(obs, "0002", 2.0)
+    for name in ("mos1S001-allevc.fits", "pnS003-allevc.fits"):
+        with fits.open(b / "analysis" / name, mode="update") as hdul:
+            hdul["EVENTS"].header["OBS_ID"] = "0001"
+    result = run(a, b)
+    assert result.returncode != 0 and "Duplicate ObsID" in result.stderr
+    assert names(calls) == [] and not (obs / "mosaic_2-7keV").exists()
