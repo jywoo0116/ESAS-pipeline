@@ -1,23 +1,27 @@
 #!/usr/bin/env bash
 # ESAS cookbook section 5.12: point-source detection and exclusion masks for one
-# or more closely aligned observations, plus preliminary combined mosaics.
+# or more closely aligned observations, plus quick-look mosaics (cookbook B.4).
 # Source SAS.sh first. Observations are directories containing analysis/, run
 # through filter_gti_evt. Without observation arguments, use the one selected
-# by ESAS_init. The first observation sets the merge reference pointing and
-# the output location: mosaic_<band>keV/ beside it, with diagnostics/ inside.
+# by ESAS_init. Products go to mosaic_<band>keV/ beside the first observation,
+# with diagnostics/ inside; per-observation previews go to each observation's
+# diagnostics/mask_sources/.
 #   1. cheese in each observation (its own maps and atthk.fits)
-#   2. merge the cleaned events and attitude files
-#   3. joint cheese on the merged events
+#   2. merge the cleaned events and attitude files (merge, two at a time)
+#   3. joint cheese on the merged events; it uses the merged atthk.fits and
+#      keeps its exposure maps (keepinterfiles=yes) for step 5
 #   4. rebuild every mask from the joint source list; pn regions use
 #      ID_INST == 1 (helpdesk workaround: our SAS gives pn masks MOS2's ID)
-#   5. (counts - background) / exposure mosaics, unmasked and masked
+#   5. per-instrument counts / exposure mosaics, unmasked and masked
+#      (quick look: no background subtraction, instruments not combined)
 set -euo pipefail
 shopt -s nullglob
 
 usage() {
     printf 'Usage: %s ELOW_EV EHIGH_EV [OBS_DIRECTORY ...] [PARAM=VALUE ...]\n' "${0##*/}"
     printf 'Example: %s 2000 7000 obs/0123456789 obs/0123456790 mlmin=20\n' "${0##*/}"
-    printf 'One energy band. Defaults: scale=0.4 mlmin=15 ratetotal=0.2 dist=50 keepinterfiles=no.\n'
+    printf 'One energy band. Defaults: scale=0.4 mlmin=15 ratetotal=0.2 dist=50 keepinterfiles=no\n'
+    printf '(the joint cheese run always uses keepinterfiles=yes).\n'
     printf 'Other cheese parameters can be supplied as key=value; input files are discovered.\n'
 }
 if [[ ${1:-} == -h || ${1:-} == --help ]]; then usage; exit 0; fi
@@ -85,20 +89,16 @@ for observation in "${observations[@]}"; do
 done
 run cd "$outdir"
 
-# 2. merge combines two files at a time; chain it over the observations.
-first_events=("${observations[0]}"/analysis/{mos1,mos2,pn}[SU][0-9][0-9][0-9]-allevc.fits)
-read -r ra dec < <(python -c 'import sys; from astropy.io import fits
-h = fits.getheader(sys.argv[1], "EVENTS"); print(h["RA_PNT"], h["DEC_PNT"])' "${first_events[0]}")
+# 2. merge combines two files at a time (set1 earlier than set2, as listed);
+# chain it over the observations, attitude files included (cookbook 10.2, B.4).
 merge_files() {  # OUTPUT INPUT [INPUT ...]
     local output=$1 previous=$2 next i
     shift 2
-    local -a options=(withradec=yes "ra=$ra" "dec=$dec")
-    if [[ ${output##*/} == atthk.fits ]]; then options=(); fi
     if (( $# == 0 )); then run cp -p -- "$previous" "$output"; return; fi
     for (( i=1; i<=$#; i++ )); do
         next=$output
         if (( i < $# )); then next="$outdir/.merge-$i.fits"; fi
-        run merge "set1=$previous" "set2=${!i}" "outset=$next" mergedifferentobs=yes "${options[@]}"
+        run merge "set1=$previous" "set2=${!i}" "outset=$next" mergedifferentobs=yes
         if [[ $previous == "$outdir"/.merge-* ]]; then run rm -f -- "$previous"; fi
         previous=$next
     done
@@ -124,9 +124,18 @@ for instrument in mos1 mos2 pn pnoot; do
 done
 
 # 3. joint cheese in the mosaic directory (calibration from the first observation).
+# keepinterfiles=yes keeps the exposure maps used by the mosaics.
 run source "$pipeline_dir/ESAS_init.sh" "${observations[0]}"
 run cd "$outdir"
-run "${cheese_cmd[@]}" "${joint_inputs[@]}"
+joint_cmd=(cheese "elowlist=$elow" "ehighlist=$ehigh" keepinterfiles=yes)
+for key in "${!settings[@]}"; do
+    if [[ $key != keepinterfiles ]]; then joint_cmd+=("$key=${settings[$key]}"); fi
+done
+run "${joint_cmd[@]}" "${joint_inputs[@]}"
+# Cookbook B.4 applies cheese's emllist_fixd_filt.fits to the observations.
+joint_list="$outdir/emllist_fixd_filt.fits"
+if [[ ! -f $joint_list ]]; then joint_list="$outdir/emllist.fits"; fi
+printf 'Joint source list: %s\n' "$joint_list" | tee -a "$log"
 
 # 4. Regions and mask for one event list from the joint source list, with
 # cheese's own selection and contour settings and the instrument ID given.
@@ -138,7 +147,7 @@ make_mask() {  # EVENT.fits ID_INST
         suffix=det
         if [[ $unit == xy ]]; then suffix=sky; fi
         run region "eventset=$event" operationstyle=global \
-            "srclisttab=$outdir/emllist.fits:SRCLIST" "expression=$expression" \
+            "srclisttab=$joint_list:SRCLIST" "expression=$expression" \
             "bkgregionset=$prefix-bkgregt$suffix.fits" radiusstyle=contour \
             "bkgfraction=${settings[scale]}" "outunit=$unit" verbosity=4
     done
@@ -147,15 +156,19 @@ make_mask() {  # EVENT.fits ID_INST
 }
 # Joint MOS masks from cheese are already correct; only pn needs the workaround.
 for event in "$outdir"/pn[SU][0-9][0-9][0-9]-allevc.fits; do make_mask "$event" 1; done
+# Each observation also gets previews of its new masks in its own diagnostics.
 for observation in "${observations[@]}"; do
     run source "$pipeline_dir/ESAS_init.sh" "$observation"
     run cd "$outdir"
     for event in "$observation"/analysis/mos1[SU][0-9][0-9][0-9]-allevc.fits; do make_mask "$event" 2; done
     for event in "$observation"/analysis/mos2[SU][0-9][0-9][0-9]-allevc.fits; do make_mask "$event" 3; done
     for event in "$observation"/analysis/pn[SU][0-9][0-9][0-9]-allevc.fits; do make_mask "$event" 1; done
+    images=("$observation"/analysis/{mos1,mos2,pn}[SU][0-9][0-9][0-9]-fovimt.fits)
+    run mkdir -p -- "$ESAS_DIAG_DIR/mask_sources"
+    run python "$pipeline_dir/utils/mask_sources_preview.py" "$ESAS_DIAG_DIR/mask_sources" "${images[@]}"
 done
 
-# 5. Previews of the joint detection, then the mosaics.
+# 5. Previews of the joint detection, then the quick-look mosaics.
 run python "$pipeline_dir/utils/mask_sources_preview.py" "$diag" "${joint_images[@]}" \
     --label "Joint: ${observations[*]##*/}"
 run python "$pipeline_dir/utils/mosaic.py" "$diag" "${joint_images[@]}"
