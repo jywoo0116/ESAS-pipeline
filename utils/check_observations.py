@@ -5,7 +5,7 @@ Usage: check_observations.py MAXSEP_ARCMIN OBS_DIRECTORY [OBS_DIRECTORY ...]
 
 Reads RA_PNT, DEC_PNT, TSTART and OBS_ID from the EVENTS header of one cleaned
 event file per observation (analysis/{mos1,mos2,pn}[SU]###-allevc.fits). Exits
-non-zero if a directory is repeated or any pair of pointings is
+non-zero if a directory or ObsID is repeated or any pair of pointings is
 farther apart than MAXSEP_ARCMIN (a pipeline default, not a SAS requirement).
 Prints the directories ordered by TSTART, one per line, for the cookbook merge.
 """
@@ -38,6 +38,8 @@ def main(maxsep, directories):
     obs = []
     for path in paths:
         header = read_header(path)
+        if any(str(header["OBS_ID"]) == o[1] for o in obs):
+            sys.exit(f"Duplicate OBS_ID {header['OBS_ID']} (a copy of the same observation): {path}")
         obs.append((header["TSTART"], str(header["OBS_ID"]), path,
                     SkyCoord(header["RA_PNT"] * u.deg, header["DEC_PNT"] * u.deg)))
     for a, b in itertools.combinations(obs, 2):

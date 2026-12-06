@@ -33,16 +33,17 @@ Keep the code simple: prefer short, readable scripts over long general ones.
 
 `mask_sources ELOW_EV EHIGH_EV [OBS_DIRECTORY ...] [PARAM=VALUE ...]` accepts
 one cleaned exposure per instrument per observation. With no directories, use
-the observation selected by `ESAS_init`. Preflight rejects duplicate inputs,
+the observation selected by `ESAS_init`. Preflight rejects duplicate directories and ObsIDs,
 limits pairwise pointing separation (`maxsep=1` arcmin by default, a pipeline
 choice), and orders observations by time. Joint cheese uses `--noclobber` to
 preserve the merged attitude. All cheese runs keep interim files (step 4 needs
 the coverage masks, step 5 the exposure maps). Native child errors are fatal,
 except cheese's own makemask NoREGIONrows, since step 4 rebuilds every mask;
-there an empty region keeps the coverage mask. CI only checks shell syntax;
-validation is the native run on Palmetto.
+there an empty region keeps the coverage mask. CI only checks shell and Python
+syntax. The earlier 24-test result belongs to a previous commit (since
+removed); validation of the current revision is the native run on Palmetto.
 
-An earlier draft is preserved on branch draft/mask-sources-review; it became
+An earlier draft is preserved on tag archive/mask-sources-review; it became
 too long, and the aim is a simpler version.
 
 ## Reference

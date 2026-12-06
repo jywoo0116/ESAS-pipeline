@@ -164,8 +164,11 @@ make_mask() {  # EVENT.fits ID_INST
             "bkgregionset=$prefix-bkgregt$suffix.fits" radiusstyle=contour \
             "bkgfraction=${settings[scale]}" "outunit=$unit" verbosity=4
     done
-    if python3 -c 'import sys; from astropy.io import fits
-sys.exit(fits.getheader(sys.argv[1], "REGION")["NAXIS2"] > 0)' "$prefix-bkgregtsky.fits"; then
+    # Rows in the new sky region table (HEASoft ftkeypar, as cheese uses).
+    run ftkeypar "$prefix-bkgregtsky.fits[REGION]" NAXIS2
+    rows=$(pget ftkeypar value) || { echo "pget ftkeypar value failed for $prefix" >&2; exit 1; }
+    [[ $rows =~ ^[0-9]+$ ]] || { echo "No NAXIS2 row count for $prefix: '$rows'" >&2; exit 1; }
+    if (( rows == 0 )); then
         run cp -f -- "$prefix-fovimtmask.fits" "$prefix-cheeset.fits"  # no source to exclude
     else
         run makemask "imagefile=$prefix-fovimt.fits" "maskfile=$prefix-fovimtmask.fits" \
