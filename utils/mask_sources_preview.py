@@ -49,7 +49,7 @@ def region_outline(row, sky_wcs, image_wcs):
     return image_wcs.all_world2pix(ra, dec, 0)
 
 
-def preview(image_path, output_directory, sigma=2.):
+def preview(image_path, output_directory, sigma=2., label=None):
     prefix, band = image_path.stem.rsplit("-fovim", 1)
     mask_path = image_path.with_name(f"{prefix}-cheese{band}.fits")
     region_path = image_path.with_name(f"{prefix}-bkgreg{band}sky.fits")
@@ -89,7 +89,7 @@ def preview(image_path, output_directory, sigma=2.):
                 region_count += 1
     axes[0].set_xlim(-.5, data.shape[1] - .5)
     axes[0].set_ylim(-.5, data.shape[0] - .5)
-    obsid = header.get("OBS_ID", "")
+    obsid = label or header.get("OBS_ID", "")
     fig.suptitle(
         f"{obsid} | {prefix} | band {band}\n"
         f"Gaussian σ={sigma:g} input pixels; mask applied after smoothing; shared square-root scale\n"
@@ -107,11 +107,12 @@ def main():
     parser.add_argument("images", type=Path, nargs="+")
     parser.add_argument("--sigma", type=float, default=2.,
                         help="Gaussian sigma in input pixels (default: 2)")
+    parser.add_argument("--label", help="Override the observation label for joint products")
     args = parser.parse_args()
     if not np.isfinite(args.sigma) or args.sigma <= 0:
         parser.error("--sigma must be finite and greater than zero")
     for image_path in args.images:
-        preview(image_path, args.output_directory, args.sigma)
+        preview(image_path, args.output_directory, args.sigma, args.label)
 
 
 if __name__ == "__main__":
