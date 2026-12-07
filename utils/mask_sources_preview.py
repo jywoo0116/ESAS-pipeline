@@ -72,6 +72,11 @@ def preview(image_path, output_directory, label, mosaic):
         exposure = np.asarray(fits.getdata(image_path.with_name(f"{prefix}-fovim{band}exp.fits")), dtype=float)
         smooth_exposure = gaussian_filter(exposure, sigma=SIGMA, mode="constant", cval=0.)
         out_header = wcs.to_header()
+        # to_header() drops the physical-coordinate mapping (LTM/LTV) that DS9 needs
+        # to place the event-pixel region tables, so copy it from the source image.
+        for key in header:
+            if key.startswith(("LTM", "LTV")):
+                out_header[key] = (header[key], header.comments[key])
         out_header["BUNIT"] = "count/s"
         out_header["HISTORY"] = "Quick look: counts / exposure, no background subtraction."
         for mode, ok in (("unmasked", exposure > 0), ("masked", (exposure > 0) & keep)):
