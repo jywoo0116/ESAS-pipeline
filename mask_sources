@@ -1,76 +1,232 @@
 #!/usr/bin/env bash
-# ESAS cookbook section 5.12: point-source detection and exclusion masks.
-# Run after SAS initialization, ESAS_init, and filter_gti_evt.
-# FITS products stay in analysis/; logs and PNGs go to diagnostics/mask_sources/.
+# Point-source masks for one or more closely aligned observations, with joint
+# detection, plus per-instrument counts/exposure quick-look mosaics.
+# Source SAS.sh first; observations are directories with analysis/ after
+# filter_gti_evt. Steps: 1. cheese per observation; 2. merge events and attitudes
+# (cookbook 10.2, B.4); 3. joint cheese (--noclobber keeps the merged attitude);
+# 4. rebuild all masks from the joint emllist.fits (pn uses ID_INST == 1, the
+# helpdesk workaround); 5. previews and mosaics. Rationale: CLAUDE.md and commits.
 set -euo pipefail
+shopt -s nullglob
 
 usage() {
-    printf 'Usage: %s ELOW_EV EHIGH_EV [PARAM=VALUE ...]\n' "${0##*/}"
-    printf 'Examples:\n  mask_sources 2000 7000\n'
-    printf '  mask_sources 2000 7000 mlmin=20 scale=0.5\n'
-    printf '  mask_sources "300 2000" "1000 7000" ratesoft=0.2 ratehard=0.2\n'
-    printf 'Defaults: scale=0.4 mlmin=15 ratetotal=0.2 dist=50 keepinterfiles=no.\n'
-    printf 'Autodiscovers one cleaned event list per detector, including S/U exposures.\n'
-    printf 'Select inputs with mos1file=, mos2file=, pnfile= and pnootfile=; an empty value omits a detector.\n'
-    printf 'Other cheese parameters can be supplied as key=value.\n'
+    printf 'Usage: %s [ELOW_EV EHIGH_EV] [OBS_DIRECTORY ...] [PARAM=VALUE ...]\n' "${0##*/}"
+    printf 'Examples:\n  mask_sources\n  mask_sources 2000 7000 /path/obs1 /path/obs2 dist=10\n'
+    printf '  mask_sources /path/obs1 mlmin=20\n'
+    printf 'Defaults: energy 2000 7000 eV; cheese scale=0.4 mlmin=15 ratetotal=0.2 dist=50;\n'
+    printf '          maxsep=1 (arcmin; pipeline choice, not a cookbook value)\n'
+    printf 'Any other cheese key=value is passed through to every cheese run.\n'
+    printf 'elowlist, ehighlist, keepinterfiles (always yes), mos1file, mos2file, pnfile\n'
+    printf 'and pnootfile are managed by the pipeline and rejected as arguments.\n'
+    printf 'With no directories, uses the observation selected by ESAS_init. Observations\n'
+    printf 'must be closely aligned (all pairs within maxsep) and are merged by date.\n'
+    printf 'Each observation needs one cleaned exposure per instrument (see filter_gti_evt).\n'
 }
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then usage; exit 0; fi
-if (( $# < 2 )); then usage >&2; exit 1; fi
-pipeline_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-source "$pipeline_dir/utils/pipeline_env.sh"
-cd -- "$ESAS_ANALYSIS_DIR"
-diag_dir="$ESAS_DIAG_DIR/mask_sources"
-declare -A settings=([elowlist]="$1" [ehighlist]="$2" [scale]=0.4
-    [mlmin]=15 [ratetotal]=0.2 [ratesoft]=0.2 [ratehard]=0.2
-    [dist]=50 [keepinterfiles]=no)
-shift 2
-for arg in "$@"; do
-    [[ $arg == *=* && ${arg%%=*} =~ ^[a-z][a-z0-9]*$ ]] || {
-        echo "Expected PARAM=VALUE: $arg" >&2; exit 1;
-    }
-    settings[${arg%%=*}]=${arg#*=}
-done
 
-shopt -s nullglob
-for instrument in mos1 mos2 pn; do
-    key=${instrument}file
-    if [[ ! ${settings[$key]+set} ]]; then
-        candidates=("$instrument"[SU][0-9][0-9][0-9]-allevc.fits)
-        if (( ${#candidates[@]} > 1 )); then
-            echo "Multiple $instrument exposures: select one with $key=FILE." >&2; exit 1
-        fi
-        settings[$key]=${candidates[0]:-}
+elow=2000 ehigh=7000
+number='^[0-9]+([.][0-9]*)?$'
+# The energy pair is optional: numeric directory names are not energies.
+if (( $# >= 2 )) && [[ $1 =~ $number && $2 =~ $number && ! -d $1 && ! -d $2 ]]; then
+    elow=$1; ehigh=$2; shift 2
+fi
+pipeline_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+declare -A settings=([scale]=0.4 [mlmin]=15 [ratetotal]=0.2 [dist]=50)
+maxsep=1
+observations=()
+for arg in "$@"; do
+    if [[ $arg == *=* ]]; then
+        key=${arg%%=*}
+        case $key in
+            maxsep) maxsep=${arg#*=} ;;
+            elowlist|ehighlist|keepinterfiles|mos1file|mos2file|pnfile|pnootfile)
+                echo "$key is managed by the pipeline; see --help." >&2; exit 1 ;;
+            *) settings[$key]=${arg#*=} ;;
+        esac
+    else
+        observations+=("$(cd -- "$arg" && pwd -P)")
     fi
 done
-shopt -u nullglob
-if [[ -n ${settings[pnfile]} && ! ${settings[pnootfile]+set} ]]; then
-    settings[pnootfile]=${settings[pnfile]%-allevc.fits}-allevcoot.fits
+if (( ${#observations[@]} == 0 )); then
+    source "$pipeline_dir/utils/pipeline_env.sh"
+    observations=("$(cd -- "$ESAS_ANALYSIS_DIR/.." && pwd -P)")
 fi
 
-mkdir -p -- "$diag_dir"
-cmd=(cheese)
-for key in "${!settings[@]}"; do cmd+=("$key=${settings[$key]}"); done
-commands="$diag_dir/commands.sh"
-printf '#!/usr/bin/env bash\nset -euo pipefail\ncd %q\n' "$ESAS_ANALYSIS_DIR" > "$commands"
-printf '%q ' "${cmd[@]}" >> "$commands"
-printf '> %q 2>&1\n' "$diag_dir/cheese.log" >> "$commands"
-printf 'Detecting point sources; log: %s\n' "$diag_dir/cheese.log"
-"${cmd[@]}" > "$diag_dir/cheese.log" 2>&1
+# Before any processing: reject repeated OBS_IDs (also copies in other
+# directories) and pointings more than maxsep arcmin apart; print the
+# directories in TSTART order, since merge needs the earlier one first.
+preflight() {  # MAXSEP_ARCMIN OBS_DIRECTORY ...
+    local maxsep=$1 directory id tstart ra dec file seen=" " records=""
+    local -a files
+    shift
+    # ftkeypar exits 0 for a missing keyword; require its exist=yes and a value.
+    keyword() {
+        local value
+        ftkeypar "$file[EVENTS]" "$1" > /dev/null \
+            && [[ $(pget ftkeypar exist) == yes ]] \
+            && value=$(pget ftkeypar value) && [[ -n $value ]] && echo "$value"
+    }
+    for directory; do
+        files=("$directory"/analysis/{mos1,mos2,pn}[SU][0-9][0-9][0-9]-allevc.fits)
+        (( ${#files[@]} )) || { echo "No cleaned events in $directory/analysis" >&2; return 1; }
+        file=${files[0]}
+        id=$(keyword OBS_ID) && tstart=$(keyword TSTART) && ra=$(keyword RA_PNT) \
+            && dec=$(keyword DEC_PNT) || { echo "Cannot read $file header" >&2; return 1; }
+        if [[ $seen == *" $id "* ]]; then echo "OBS_ID $id appears twice: $directory" >&2; return 1; fi
+        seen+="$id "
+        printf -v records '%s%s\t%s\t%s\t%s\t%s\n' "$records" "$tstart" "$ra" "$dec" "$id" "$directory"
+    done
+    # Haversine great-circle separation: stable for small angles, handles RA wrap.
+    printf '%s' "$records" | awk -F'\t' -v max="$maxsep" '
+        BEGIN { r = atan2(0, -1) / 180 }
+        { ra[NR] = $2 * r; de[NR] = $3 * r; id[NR] = $4 }
+        END {
+            for (i = 1; i <= NR; i++) for (j = i + 1; j <= NR; j++) {
+                a = sin((de[j] - de[i]) / 2) ^ 2 + cos(de[i]) * cos(de[j]) * sin((ra[j] - ra[i]) / 2) ^ 2
+                if (a < 0) a = 0
+                if (a > 1) a = 1
+                sep = 2 * atan2(sqrt(a), sqrt(1 - a)) / r * 60
+                if (sep > max) {
+                    printf "%s and %s are %.2f arcmin apart (maxsep=%g)\n", id[i], id[j], sep, max > "/dev/stderr"
+                    bad = 1
+                }
+            }
+            exit bad
+        }' || return 1
+    printf '%s' "$records" | LC_ALL=C sort -g -t "$(printf '\t')" -k1,1 | cut -f5
+}
+order=$(preflight "$maxsep" "${observations[@]}")
+mapfile -t observations <<< "$order"
 
-read -r -a energies <<< "${settings[elowlist]}"
-bands=(t)
-if (( ${#energies[@]} == 2 )); then bands=(s h); fi
-images=()
-for instrument in mos1 mos2 pn; do
-    event=${settings[${instrument}file]}
-    [[ -n $event ]] || continue
-    prefix=${event##*/}
-    prefix=${prefix%-allevc.fits}
-    for band in "${bands[@]}"; do images+=("$prefix-fovim$band.fits"); done
+band=$(awk -v a="$elow" -v b="$ehigh" 'BEGIN { printf "%g-%g", a / 1000, b / 1000 }')
+outdir="$(dirname -- "${observations[0]}")/mosaic_${band}keV"
+diag="$outdir/diagnostics"
+mkdir -p -- "$diag"
+log="$diag/mask_sources.log"
+commands="$diag/commands.sh"
+: > "$log"
+printf '#!/usr/bin/env bash\nset -euo pipefail\ncd %q\n' "$outdir" > "$commands"
+cd -- "$outdir"
+printf 'Log: %s\n' "$log"
+
+run() {
+    printf '%q ' "$@" >> "$commands"
+    printf '>> %q 2>&1\n' "$log" >> "$commands"
+    printf 'Running %s\n' "$*" | cut -c1-120
+    local start status=0 errors
+    start=$(stat -c %s -- "$log")
+    "$@" >> "$log" 2>&1 || status=$?
+    # cheese can return 0 after a child task failed: check this command's new output.
+    errors=$(tail -c +$((start + 1)) -- "$log" | grep -E '^\*\* [A-Za-z0-9_.-]+: error \(' \
+        | grep -vE "${ignore_error:-^$}" || true)
+    if [[ -n $errors ]]; then printf '%s\n' "$errors" >&2; (( status )) || status=1; fi
+    if (( status )); then echo "Failed (status $status): $* (see $log)" >&2; exit "$status"; fi
+}
+# Steps 1 and 3 only: cheese's own makemask fails when no source passes the cuts.
+noregion='^\*\* makemask: error \(NoREGIONrows\)'
+
+cheese_cmd=(cheese "elowlist=$elow" "ehighlist=$ehigh" keepinterfiles=yes)
+for key in "${!settings[@]}"; do cheese_cmd+=("$key=${settings[$key]}"); done
+
+# 1. cheese per observation: its own maps and attitude file.
+for observation in "${observations[@]}"; do
+    run source "$pipeline_dir/ESAS_init.sh" "$observation"
+    run cd "$ESAS_ANALYSIS_DIR"
+    inputs=()
+    for instrument in mos1 mos2 pn; do
+        files=("$instrument"[SU][0-9][0-9][0-9]-allevc.fits)
+        if (( ${#files[@]} > 1 )); then
+            echo "Merge the $instrument exposures in $observation before mask_sources." >&2; exit 1
+        fi
+        (( ${#files[@]} )) || continue
+        inputs+=("${instrument}file=${files[0]}")
+        if [[ $instrument == pn ]]; then inputs+=("pnootfile=${files[0]%-allevc.fits}-allevcoot.fits"); fi
+    done
+    ignore_error=$noregion run "${cheese_cmd[@]}" "${inputs[@]}"
 done
-preview=(python "$pipeline_dir/utils/mask_sources_preview.py" "$diag_dir" "${images[@]}")
-printf '%q ' "${preview[@]}" >> "$commands"
-printf '> %q 2>&1\n' "$diag_dir/preview.log" >> "$commands"
-"${preview[@]}" > "$diag_dir/preview.log" 2>&1
-printf 'Completed. Review previews and logs in %s\n' "$diag_dir"
-printf '%s\n' 'Inspect the sky images and masks for missed point sources or masking of the extended target; when satisfied, proceed to source/background spectra and image extraction.'
+run cd "$outdir"
+
+# 2. merge combines two files at a time (set1 earlier than set2, as listed);
+# chain it over the observations, attitude files included (cookbook 10.2, B.4).
+merge_files() {  # OUTPUT INPUT [INPUT ...]
+    local output=$1 previous=$2 next i
+    shift 2
+    if (( $# == 0 )); then run cp -p -- "$previous" "$output"; return; fi
+    for (( i=1; i<=$#; i++ )); do
+        next=$output
+        if (( i < $# )); then next="$outdir/.merge-$i.fits"; fi
+        run merge "set1=$previous" "set2=${!i}" "outset=$next" mergedifferentobs=yes
+        if [[ $previous == "$outdir"/.merge-* ]]; then run rm -f -- "$previous"; fi
+        previous=$next
+    done
+}
+attitudes=()
+for observation in "${observations[@]}"; do attitudes+=("$observation/analysis/atthk.fits"); done
+merge_files "$outdir/atthk.fits" "${attitudes[@]}"
+joint_inputs=() joint_images=()
+for instrument in mos1 mos2 pn pnoot; do
+    files=()
+    for observation in "${observations[@]}"; do
+        if [[ $instrument == pnoot ]]; then
+            files+=("$observation"/analysis/pn[SU][0-9][0-9][0-9]-allevcoot.fits)
+        else
+            files+=("$observation"/analysis/"$instrument"[SU][0-9][0-9][0-9]-allevc.fits)
+        fi
+    done
+    (( ${#files[@]} )) || continue
+    merged="$outdir/${files[0]##*/}"
+    merge_files "$merged" "${files[@]}"
+    joint_inputs+=("${instrument}file=$merged")
+    if [[ $instrument != pnoot ]]; then joint_images+=("${merged%-allevc.fits}-fovimt.fits"); fi
+done
+
+# 3. joint cheese in the mosaic directory (calibration from the first observation).
+run source "$pipeline_dir/ESAS_init.sh" "${observations[0]}"
+run cd "$outdir"
+ignore_error=$noregion run "${cheese_cmd[0]}" --noclobber "${cheese_cmd[@]:1}" "${joint_inputs[@]}"
+joint_list="$outdir/emllist.fits"  # the fresh native list, never an edited copy
+
+# 4. Regions and mask for one event list from the joint source list, with
+# cheese's own selection and contour settings and the instrument ID given.
+make_mask() {  # EVENT.fits ID_INST
+    local event=$1 id=$2 prefix=${1%-allevc.fits} unit suffix
+    local expression="(ID_INST == $id)&&(ID_BAND == 1)&&(DET_ML >= ${settings[mlmin]})"
+    expression+="&&(FLUX >= ${settings[ratetotal]}*1e-14)&&(DIST_NN >= ${settings[dist]})"
+    for unit in detxy xy; do
+        suffix=det
+        if [[ $unit == xy ]]; then suffix=sky; fi
+        run region "eventset=$event" operationstyle=global \
+            "srclisttab=$joint_list:SRCLIST" "expression=$expression" \
+            "bkgregionset=$prefix-bkgregt$suffix.fits" radiusstyle=contour \
+            "bkgfraction=${settings[scale]}" "outunit=$unit" verbosity=4
+    done
+    # Rows in the new sky region table (HEASoft ftkeypar, as cheese uses).
+    run ftkeypar "$prefix-bkgregtsky.fits[REGION]" NAXIS2
+    rows=$(pget ftkeypar value) || { echo "pget ftkeypar value failed for $prefix" >&2; exit 1; }
+    [[ $rows =~ ^[0-9]+$ ]] || { echo "No NAXIS2 row count for $prefix: '$rows'" >&2; exit 1; }
+    if (( rows == 0 )); then
+        run cp -f -- "$prefix-fovimtmask.fits" "$prefix-cheeset.fits"  # no source to exclude
+    else
+        run makemask "imagefile=$prefix-fovimt.fits" "maskfile=$prefix-fovimtmask.fits" \
+            "regionfile=$prefix-bkgregtsky.fits" "cheesefile=$prefix-cheeset.fits"
+    fi
+}
+for event in "$outdir"/mos1[SU][0-9][0-9][0-9]-allevc.fits; do make_mask "$event" 2; done
+for event in "$outdir"/mos2[SU][0-9][0-9][0-9]-allevc.fits; do make_mask "$event" 3; done
+for event in "$outdir"/pn[SU][0-9][0-9][0-9]-allevc.fits; do make_mask "$event" 1; done
+# Each observation also gets previews of its new masks in its own diagnostics.
+for observation in "${observations[@]}"; do
+    run source "$pipeline_dir/ESAS_init.sh" "$observation"
+    run cd "$outdir"
+    for event in "$observation"/analysis/mos1[SU][0-9][0-9][0-9]-allevc.fits; do make_mask "$event" 2; done
+    for event in "$observation"/analysis/mos2[SU][0-9][0-9][0-9]-allevc.fits; do make_mask "$event" 3; done
+    for event in "$observation"/analysis/pn[SU][0-9][0-9][0-9]-allevc.fits; do make_mask "$event" 1; done
+    images=("$observation"/analysis/{mos1,mos2,pn}[SU][0-9][0-9][0-9]-fovimt.fits)
+    run mkdir -p -- "$ESAS_DIAG_DIR/mask_sources"
+    run python "$pipeline_dir/utils/mask_sources_preview.py" "$ESAS_DIAG_DIR/mask_sources" "${images[@]}"
+done
+
+# 5. Quick-look mosaics with their previews (regions and masks shown there).
+run python "$pipeline_dir/utils/mask_sources_preview.py" "$diag" "${joint_images[@]}" --mosaic \
+    --label "Joint: ${observations[*]##*/}"
+printf 'Completed. Joint products in %s; FITS mosaics and previews in %s\n' "$outdir" "$diag"

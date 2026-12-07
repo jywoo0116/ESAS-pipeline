@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
-"""Overlay cheese FITS exclusion regions on sky images beside masked counts."""
+"""Previews of cheese images with exclusion regions, and quick-look mosaics.
 
+Usage: mask_sources_preview.py OUTPUT_DIRECTORY P-fovim<band>.fits ... [--label TEXT] [--mosaic]
+Left panel: smoothed image with the white exclusion-region outlines; right panel:
+the same after masking with P-cheese<band>.fits. Default image is counts
+(P-<band>-preview.png). With --mosaic it is counts / exposure, using
+P-fovim<band>exp.fits, and P-mosaic-{unmasked,masked}.fits are also written
+(quick look: no background subtraction, one instrument per image).
+"""
 import argparse
 from pathlib import Path
 
@@ -49,69 +56,77 @@ def region_outline(row, sky_wcs, image_wcs):
     return image_wcs.all_world2pix(ra, dec, 0)
 
 
-def preview(image_path, output_directory, sigma=2.):
+SIGMA = 2.  # Gaussian sigma in pixels
+
+
+def preview(image_path, output_directory, label, mosaic):
     prefix, band = image_path.stem.rsplit("-fovim", 1)
-    mask_path = image_path.with_name(f"{prefix}-cheese{band}.fits")
-    region_path = image_path.with_name(f"{prefix}-bkgreg{band}sky.fits")
-    event_path = image_path.with_name(f"{prefix}-allevc.fits")
     data, header = fits.getdata(image_path, header=True)
     data = np.asarray(data, dtype=float)
-    keep = fits.getdata(mask_path) > 0
-    if data.shape != keep.shape:
-        raise ValueError(f"Image and mask dimensions differ: {image_path}")
-    # Smooth at native resolution first, then apply the cheese mask for display.
-    smoothed = gaussian_filter(np.nan_to_num(data), sigma=sigma,
-                               mode="constant", cval=0.)
-    positive = smoothed[smoothed > 0]
+    keep = fits.getdata(image_path.with_name(f"{prefix}-cheese{band}.fits")) > 0
+    wcs = WCS(header).celestial
+    # Smooth at native resolution first, then mask for display.
+    smoothed = gaussian_filter(data, sigma=SIGMA, mode="constant", cval=0.)
+    valid = np.ones(data.shape, bool)
+    if mosaic:
+        exposure = np.asarray(fits.getdata(image_path.with_name(f"{prefix}-fovim{band}exp.fits")), dtype=float)
+        smooth_exposure = gaussian_filter(exposure, sigma=SIGMA, mode="constant", cval=0.)
+        out_header = wcs.to_header()
+        # to_header() drops the physical-coordinate mapping (LTM/LTV) that DS9 needs
+        # to place the event-pixel region tables, so copy it from the source image.
+        for key in header:
+            if key.startswith(("LTM", "LTV")):
+                out_header[key] = (header[key], header.comments[key])
+        out_header["BUNIT"] = "count/s"
+        out_header["HISTORY"] = "Quick look: counts / exposure, no background subtraction."
+        for mode, ok in (("unmasked", exposure > 0), ("masked", (exposure > 0) & keep)):
+            rate = np.full(data.shape, np.nan)
+            np.divide(data, exposure, out=rate, where=ok)
+            fits.writeto(output_directory / f"{prefix}-mosaic-{mode}.fits", rate, out_header, overwrite=True)
+        valid = (exposure > 0) & (smooth_exposure > 0)
+        smoothed = np.divide(smoothed, smooth_exposure, out=np.full(data.shape, np.nan), where=valid)
+    positive = smoothed[valid & (smoothed > 0)]
     vmax = float(np.percentile(positive, 99.5)) if positive.size else 1.
     norm = PowerNorm(.5, vmin=0, vmax=vmax)
-    projection = WCS(header).celestial
-    fig = plt.figure(figsize=(12, 6), constrained_layout=True)
-    axes = [fig.add_subplot(1, 2, index, projection=projection) for index in (1, 2)]
-    views = [smoothed, np.ma.masked_where(~keep, smoothed)]
-    titles = ["Smoothed image + exclusion regions", "Smoothed image after masking"]
     cmap = plt.get_cmap("inferno").copy()
     cmap.set_bad("black")
-    for ax, view, title in zip(axes, views, titles):
-        im = ax.imshow(view, origin="lower", cmap=cmap, norm=norm,
-                       interpolation="nearest")
+    fig = plt.figure(figsize=(12, 6), constrained_layout=True)
+    axes = [fig.add_subplot(1, 2, index, projection=wcs) for index in (1, 2)]
+    views = [np.ma.masked_where(~valid, smoothed), np.ma.masked_where(~(valid & keep), smoothed)]
+    for ax, view, title in zip(axes, views, ["Smoothed + exclusion regions", "Smoothed after masking"]):
+        im = ax.imshow(view, origin="lower", cmap=cmap, norm=norm, interpolation="nearest")
         ax.set_title(title)
         ax.set_xlabel("Right ascension")
         ax.set_ylabel("Declination")
-        fig.colorbar(im, ax=ax, label="Smoothed counts per input pixel")
-    sky_wcs = event_sky_wcs(event_path)
-    region_count = 0
-    with fits.open(region_path) as hdus:
+        fig.colorbar(im, ax=ax, label="count/s per pixel" if mosaic else "Smoothed counts per pixel")
+    sky_wcs = event_sky_wcs(image_path.with_name(f"{prefix}-allevc.fits"))
+    with fits.open(image_path.with_name(f"{prefix}-bkgreg{band}sky.fits")) as hdus:
         for row in hdus["REGION"].data:
-            outline = region_outline(row, sky_wcs, projection)
+            outline = region_outline(row, sky_wcs, wcs)
             if outline is not None:
                 axes[0].plot(*outline, color="white", linewidth=1.2)
-                region_count += 1
     axes[0].set_xlim(-.5, data.shape[1] - .5)
     axes[0].set_ylim(-.5, data.shape[0] - .5)
-    obsid = header.get("OBS_ID", "")
-    fig.suptitle(
-        f"{obsid} | {prefix} | band {band}\n"
-        f"Gaussian σ={sigma:g} input pixels; mask applied after smoothing; shared square-root scale\n"
-        "Display only; no exposure/background correction"
-    )
-    output = output_directory / f"{prefix}-{band}-preview.png"
+    kind = "counts / exposure, no background subtraction" if mosaic else "counts, no exposure/background correction"
+    fig.suptitle(f"{label or header.get('OBS_ID', '')} | {prefix} | band {band} | {kind}\n"
+                 f"Gaussian σ={SIGMA:g} pixels; mask applied after smoothing; square-root scale")
+    output = output_directory / (f"{prefix}-mosaic-preview.png" if mosaic else f"{prefix}-{band}-preview.png")
     fig.savefig(output, dpi=140)
     plt.close(fig)
-    print(f"Saved {output}; exclusion regions overlaid: {region_count}")
+    print(f"Saved {output}")
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("output_directory", type=Path)
     parser.add_argument("images", type=Path, nargs="+")
-    parser.add_argument("--sigma", type=float, default=2.,
-                        help="Gaussian sigma in input pixels (default: 2)")
+    parser.add_argument("--label", help="Override the observation label for joint products")
+    parser.add_argument("--mosaic", action="store_true",
+                        help="Show counts / exposure and write the quick-look mosaic FITS files")
     args = parser.parse_args()
-    if not np.isfinite(args.sigma) or args.sigma <= 0:
-        parser.error("--sigma must be finite and greater than zero")
     for image_path in args.images:
-        preview(image_path, args.output_directory, args.sigma)
+        preview(image_path, args.output_directory, args.label, args.mosaic)
 
 
 if __name__ == "__main__":

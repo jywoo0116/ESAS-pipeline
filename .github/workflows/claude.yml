@@ -1,0 +1,91 @@
+name: Claude Code
+
+on:
+  issues:
+    types: [opened]
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+  pull_request_review:
+    types: [submitted]
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: claude-${{ github.event.issue.number || github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  claude:
+    # Public repo: only the owner's own @claude requests start a run.
+    if: >-
+      github.repository == 'jywoo0116/ESAS-pipeline' &&
+      ((github.event_name == 'issues' &&
+        github.event.issue.user.login == github.repository_owner &&
+        (contains(github.event.issue.body, '@claude') || contains(github.event.issue.title, '@claude'))) ||
+       ((github.event_name == 'issue_comment' || github.event_name == 'pull_request_review_comment') &&
+        github.event.comment.user.login == github.repository_owner &&
+        contains(github.event.comment.body, '@claude')) ||
+       (github.event_name == 'pull_request_review' &&
+        github.event.review.user.login == github.repository_owner &&
+        contains(github.event.review.body, '@claude')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TASK_NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+    steps:
+      - name: Check subscription authentication
+        env:
+          OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          if [[ -z "$OAUTH_TOKEN" ]]; then
+            echo 'Add CLAUDE_CODE_OAUTH_TOKEN as a repository Actions secret using claude setup-token.'
+            exit 1
+          fi
+
+      - name: Check out project
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || (github.event.issue.pull_request && format('refs/pull/{0}/head', github.event.issue.number)) || github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Supply current project instructions
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          # The action may switch to an older PR branch containing stale CLAUDE.md.
+          if git cat-file -e "origin/$DEFAULT_BRANCH:CLAUDE.md" 2>/dev/null; then
+            git show "origin/$DEFAULT_BRANCH:CLAUDE.md" > .claude-project-instructions.md
+          else
+            # Bootstrap: this PR introduces CLAUDE.md before it exists on main.
+            cp CLAUDE.md .claude-project-instructions.md
+          fi
+          printf '%s\n' '.claude-project-instructions.md' >> .git/info/exclude
+
+      - name: Respond to the owner's request
+        id: claude
+        timeout-minutes: 15
+        uses: anthropics/claude-code-action@c0949c50a78c1ec8ce2647db36629b870e715d0c # v1
+        with:
+          github_token: ${{ github.token }}
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          settings: '{"disableAllHooks":true}'
+          classify_inline_comments: false
+          # No prompt input: the action handles @claude requests in interactive mode.
+          claude_args: >-
+            --max-budget-usd 2.00
+            --allowedTools "Read,Edit,Write,Glob,Grep,Bash(git:*),Bash(gh:*),Bash(python3:*),Bash(bash:*)"
+            --append-system-prompt "Read .claude-project-instructions.md for the current project contract. It supersedes older CLAUDE.md instructions on feature branches. Follow the owner's task and never approve or merge a PR."
+
+      - name: Report a failed request
+        if: ${{ failure() }}
+        run: |
+          gh api --method POST "repos/$GH_REPO/issues/$TASK_NUMBER/comments" \
+            -f body="Claude did not complete this request. Check the [workflow run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) for the error."
