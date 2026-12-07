@@ -230,3 +230,4 @@ done
 run python "$pipeline_dir/utils/mask_sources_preview.py" "$diag" "${joint_images[@]}" --mosaic \
     --label "Joint: ${observations[*]##*/}"
 printf 'Completed. Joint products in %s; FITS mosaics and previews in %s\n' "$outdir" "$diag"
+printf '%s\n' 'Inspect the masks and mosaics; when satisfied, run spectra_back for each observation.'

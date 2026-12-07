@@ -46,6 +46,15 @@ except cheese's own makemask NoREGIONrows, since step 4 rebuilds every mask;
 there an empty region keeps the coverage mask. There is no CI or synthetic test
 suite; validate pipeline behavior with native runs on Palmetto.
 
+## Next: spectra_back
+
+`spectra_back [ELOW_EV EHIGH_EV] [mos1_exclude=3,6] [mos2_exclude=none]
+[pn_exclude_quads=none]` runs mos/pnspectra then mos/pnback (cookbook 5.13.1-2)
+for the ESAS_init observation, full field minus the mask_sources point-source
+tables. Exclusions are user-chosen (MOS CCDs 1-7; pn quadrants 1-4) and passed
+identically to spectra and back. Spectra write fresh -spcorevc corner files so
+espfilt corners are untouched.
+
 An earlier draft is preserved on tag archive/mask-sources-review; it became
 too long, and the aim is a simpler version.
 
