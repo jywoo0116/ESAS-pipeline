@@ -59,7 +59,13 @@ preflight() {  # MAXSEP_ARCMIN OBS_DIRECTORY ...
     local maxsep=$1 directory id tstart ra dec file seen=" " records=""
     local -a files
     shift
-    keyword() { ftkeypar "$file[EVENTS]" "$1" > /dev/null && pget ftkeypar value; }
+    # ftkeypar exits 0 for a missing keyword; require its exist=yes and a value.
+    keyword() {
+        local value
+        ftkeypar "$file[EVENTS]" "$1" > /dev/null \
+            && [[ $(pget ftkeypar exist) == yes ]] \
+            && value=$(pget ftkeypar value) && [[ -n $value ]] && echo "$value"
+    }
     for directory; do
         files=("$directory"/analysis/{mos1,mos2,pn}[SU][0-9][0-9][0-9]-allevc.fits)
         (( ${#files[@]} )) || { echo "No cleaned events in $directory/analysis" >&2; return 1; }
