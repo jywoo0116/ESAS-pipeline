@@ -173,9 +173,7 @@ for observation in "${observations[@]}"; do
     run python "$pipeline_dir/utils/mask_sources_preview.py" "$ESAS_DIAG_DIR/mask_sources" "${images[@]}"
 done
 
-# 5. Previews of the joint detection, then the quick-look mosaics.
-run python "$pipeline_dir/utils/mask_sources_preview.py" "$diag" "${joint_images[@]}" \
-    --label "Joint: ${observations[*]##*/}"
+# 5. Quick-look mosaics with their previews (regions and masks shown there).
 run python "$pipeline_dir/utils/mask_sources_preview.py" "$diag" "${joint_images[@]}" --mosaic \
     --label "Joint: ${observations[*]##*/}"
 printf 'Completed. Joint products in %s; FITS mosaics and previews in %s\n' "$outdir" "$diag"
