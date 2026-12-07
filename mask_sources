@@ -9,11 +9,27 @@
 set -euo pipefail
 shopt -s nullglob
 
-if (( $# < 2 )); then
-    echo "Usage: ${0##*/} ELOW_EV EHIGH_EV [OBS_DIRECTORY ...] [CHEESE_PARAM=VALUE ...] [maxsep=ARCMIN]" >&2
-    exit 1
+usage() {
+    printf 'Usage: %s [ELOW_EV EHIGH_EV] [OBS_DIRECTORY ...] [PARAM=VALUE ...]\n' "${0##*/}"
+    printf 'Examples:\n  mask_sources\n  mask_sources 2000 7000 /path/obs1 /path/obs2 dist=10\n'
+    printf '  mask_sources /path/obs1 mlmin=20\n'
+    printf 'Defaults: energy 2000 7000 eV; cheese scale=0.4 mlmin=15 ratetotal=0.2 dist=50;\n'
+    printf '          maxsep=1 (arcmin; pipeline choice, not a cookbook value)\n'
+    printf 'Any other cheese key=value is passed through to every cheese run.\n'
+    printf 'elowlist, ehighlist, keepinterfiles (always yes), mos1file, mos2file, pnfile\n'
+    printf 'and pnootfile are managed by the pipeline and rejected as arguments.\n'
+    printf 'With no directories, uses the observation selected by ESAS_init. Observations\n'
+    printf 'must be closely aligned (all pairs within maxsep) and are merged by date.\n'
+    printf 'Each observation needs one cleaned exposure per instrument (see filter_gti_evt).\n'
+}
+if [[ ${1:-} == --help || ${1:-} == -h ]]; then usage; exit 0; fi
+
+elow=2000 ehigh=7000
+number='^[0-9]+([.][0-9]*)?$'
+# The energy pair is optional: numeric directory names are not energies.
+if (( $# >= 2 )) && [[ $1 =~ $number && $2 =~ $number && ! -d $1 && ! -d $2 ]]; then
+    elow=$1; ehigh=$2; shift 2
 fi
-elow=$1; ehigh=$2; shift 2
 pipeline_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 declare -A settings=([scale]=0.4 [mlmin]=15 [ratetotal]=0.2 [dist]=50)
 maxsep=1
@@ -21,7 +37,12 @@ observations=()
 for arg in "$@"; do
     if [[ $arg == *=* ]]; then
         key=${arg%%=*}
-        if [[ $key == maxsep ]]; then maxsep=${arg#*=}; else settings[$key]=${arg#*=}; fi
+        case $key in
+            maxsep) maxsep=${arg#*=} ;;
+            elowlist|ehighlist|keepinterfiles|mos1file|mos2file|pnfile|pnootfile)
+                echo "$key is managed by the pipeline; see --help." >&2; exit 1 ;;
+            *) settings[$key]=${arg#*=} ;;
+        esac
     else
         observations+=("$(cd -- "$arg" && pwd -P)")
     fi
@@ -30,8 +51,46 @@ if (( ${#observations[@]} == 0 )); then
     source "$pipeline_dir/utils/pipeline_env.sh"
     observations=("$(cd -- "$ESAS_ANALYSIS_DIR/.." && pwd -P)")
 fi
-mapfile -t observations < <(python3 "$pipeline_dir/utils/check_observations.py" "$maxsep" "${observations[@]}")
-(( ${#observations[@]} )) || exit 1
+
+# Before any processing: reject repeated OBS_IDs (also copies in other
+# directories) and pointings more than maxsep arcmin apart; print the
+# directories in TSTART order, since merge needs the earlier one first.
+preflight() {  # MAXSEP_ARCMIN OBS_DIRECTORY ...
+    local maxsep=$1 directory id tstart ra dec file seen=" " records=""
+    local -a files
+    shift
+    keyword() { ftkeypar "$file[EVENTS]" "$1" > /dev/null && pget ftkeypar value; }
+    for directory; do
+        files=("$directory"/analysis/{mos1,mos2,pn}[SU][0-9][0-9][0-9]-allevc.fits)
+        (( ${#files[@]} )) || { echo "No cleaned events in $directory/analysis" >&2; return 1; }
+        file=${files[0]}
+        id=$(keyword OBS_ID) && tstart=$(keyword TSTART) && ra=$(keyword RA_PNT) \
+            && dec=$(keyword DEC_PNT) || { echo "Cannot read $file header" >&2; return 1; }
+        if [[ $seen == *" $id "* ]]; then echo "OBS_ID $id appears twice: $directory" >&2; return 1; fi
+        seen+="$id "
+        printf -v records '%s%s\t%s\t%s\t%s\t%s\n' "$records" "$tstart" "$ra" "$dec" "$id" "$directory"
+    done
+    # Haversine great-circle separation: stable for small angles, handles RA wrap.
+    printf '%s' "$records" | awk -F'\t' -v max="$maxsep" '
+        BEGIN { r = atan2(0, -1) / 180 }
+        { ra[NR] = $2 * r; de[NR] = $3 * r; id[NR] = $4 }
+        END {
+            for (i = 1; i <= NR; i++) for (j = i + 1; j <= NR; j++) {
+                a = sin((de[j] - de[i]) / 2) ^ 2 + cos(de[i]) * cos(de[j]) * sin((ra[j] - ra[i]) / 2) ^ 2
+                if (a < 0) a = 0
+                if (a > 1) a = 1
+                sep = 2 * atan2(sqrt(a), sqrt(1 - a)) / r * 60
+                if (sep > max) {
+                    printf "%s and %s are %.2f arcmin apart (maxsep=%g)\n", id[i], id[j], sep, max > "/dev/stderr"
+                    bad = 1
+                }
+            }
+            exit bad
+        }' || return 1
+    printf '%s' "$records" | LC_ALL=C sort -g -t "$(printf '\t')" -k1,1 | cut -f5
+}
+order=$(preflight "$maxsep" "${observations[@]}")
+mapfile -t observations <<< "$order"
 
 band=$(awk -v a="$elow" -v b="$ehigh" 'BEGIN { printf "%g-%g", a / 1000, b / 1000 }')
 outdir="$(dirname -- "${observations[0]}")/mosaic_${band}keV"

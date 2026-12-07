@@ -33,9 +33,11 @@ for; anything beyond the purpose needs the owner's approval first.
 4. Regenerate each observation's masks from the joint source list.
 5. Make quick-look masked/unmasked mosaics (see Conventions).
 
-`mask_sources ELOW_EV EHIGH_EV [OBS_DIRECTORY ...] [PARAM=VALUE ...]` accepts
+`mask_sources [ELOW_EV EHIGH_EV] [OBS_DIRECTORY ...] [PARAM=VALUE ...]` (energy
+defaults to 2000 7000 eV; omitted cheese settings use cookbook values; any
+cheese key=value is passed through, see `--help`) accepts
 one cleaned exposure per instrument per observation. With no directories, use
-the observation selected by `ESAS_init`. Preflight rejects duplicate ObsIDs,
+the observation selected by `ESAS_init`. A Bash preflight (HEASoft ftkeypar/pget, awk haversine) rejects duplicate ObsIDs,
 limits pairwise pointing separation (`maxsep=1` arcmin by default, a pipeline
 choice), and orders observations by time. Joint cheese uses `--noclobber` to
 preserve the merged attitude. All cheese runs keep interim files (step 4 needs
