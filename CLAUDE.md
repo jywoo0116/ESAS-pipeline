@@ -48,11 +48,13 @@ suite; validate pipeline behavior with native runs on Palmetto.
 
 ## Next: spectra_back
 
-`spectra_back [ELOW_EV EHIGH_EV] [mos1_exclude=3,6] [mos2_exclude=none]
+`spectra_back [ELOW_EV EHIGH_EV] [mos1_exclude=none] [mos2_exclude=none]
 [pn_exclude_quads=none]` runs mos/pnspectra then mos/pnback (cookbook 5.13.1-2)
 for the ESAS_init observation, full field minus the mask_sources point-source
-tables. Exclusions are user-chosen (MOS CCDs 1-7; pn quadrants 1-4) and passed
-identically to spectra and back. Spectra write fresh -spcorevc corner files so
+tables. MOS1 always excludes its failed CCDs by each exposure's DATE-OBS (CCD6
+after 2005-03-09T01:30, CCD3 after 2012-12-11T06:51 UTC; UHB EPIC page);
+`mos1_exclude` only adds to that. MOS2 CCDs and pn quadrants (1-4) are
+user-chosen. Selections are passed identically to spectra and back. Spectra write fresh -spcorevc corner files so
 espfilt corners are untouched.
 
 An earlier draft is preserved on tag archive/mask-sources-review; it became

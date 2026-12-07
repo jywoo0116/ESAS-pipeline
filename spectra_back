@@ -11,10 +11,14 @@ shopt -s nullglob
 
 usage() {
     printf 'Usage: %s [ELOW_EV EHIGH_EV] [mos1_exclude=LIST] [mos2_exclude=LIST] [pn_exclude_quads=LIST]\n' "${0##*/}"
-    printf 'Examples:\n  spectra_back\n  spectra_back 2000 7000 mos1_exclude=3,4,6\n'
-    printf '  spectra_back mos1_exclude=none pn_exclude_quads=2\n'
-    printf 'Defaults: energy 2000 7000 eV; mos1_exclude=3,6; mos2_exclude=none; pn_exclude_quads=none\n'
-    printf 'A supplied list replaces the default (mos1_exclude=none keeps all MOS1 CCDs).\n'
+    printf 'Examples:\n  spectra_back\n  spectra_back 2000 7000 mos1_exclude=4\n'
+    printf '  spectra_back mos2_exclude=5 pn_exclude_quads=2\n'
+    printf 'Defaults: energy 2000 7000 eV; mos1_exclude=none; mos2_exclude=none; pn_exclude_quads=none\n'
+    printf 'MOS1 CCDs lost to micrometeoroids are always excluded by DATE-OBS of each MOS1\n'
+    printf 'exposure: CCD6 after 2005-03-09T01:30:00, CCD3 after 2012-12-11T06:51:00 UTC\n'
+    printf '(https://heasarc.gsfc.nasa.gov/docs/xmm/uhb/epic.html). mos1_exclude adds to that\n'
+    printf 'baseline and cannot re-enable those CCDs; none means no additional exclusions.\n'
+    printf 'mos2_exclude and pn_exclude_quads are used as given.\n'
     printf 'MOS lists are CCD numbers 1-7; pn lists are QUADRANTS 1-4 (pn tasks cannot select CCDs).\n'
     printf 'Spectra keep the full spectral range; ELOW/EHIGH set only the image band and are\n'
     printf 'passed identically to the spectra and back tasks, as are the detector selections.\n'
@@ -29,7 +33,7 @@ if (( $# >= 2 )) && [[ $1 =~ ^[0-9]+$ && $2 =~ ^[0-9]+$ ]]; then
     elow=$((10#$1)) ehigh=$((10#$2)); shift 2
 fi
 if (( elow <= 0 || ehigh <= elow )); then echo 'Require 0 < ELOW_EV < EHIGH_EV' >&2; exit 1; fi
-declare -A exclude=([mos1_exclude]=3,6 [mos2_exclude]=none [pn_exclude_quads]=none)
+declare -A exclude=([mos1_exclude]=none [mos2_exclude]=none [pn_exclude_quads]=none)
 for arg in "$@"; do
     case $arg in
         mos1_exclude=*|mos2_exclude=*|pn_exclude_quads=*) exclude[${arg%%=*}]=${arg#*=} ;;
@@ -37,14 +41,15 @@ for arg in "$@"; do
     esac
 done
 
-# LIST N -> native space-separated T/F list for N detectors (T = used).
+# LIST N [AUTO] -> native space-separated T/F list for N detectors (T = used).
+# AUTO is a comma-separated list of mandatory exclusions added to LIST.
 flags() {
-    local list=$1 n=$2 i out=""
+    local list=$1 n=$2 auto=${3:-} i out=""
     if [[ $list != none && ! $list =~ ^[1-9](,[1-9])*$ ]]; then
         echo "Invalid list '$list': use none or comma-separated numbers 1-$n" >&2; return 1
     fi
     for (( i=1; i<=n; i++ )); do
-        if [[ ,$list, == *",$i,"* ]]; then out+="F "; else out+="T "; fi
+        if [[ ,$list,$auto, == *",$i,"* ]]; then out+="F "; else out+="T "; fi
     done
     if [[ $list != none && $(tr -d '1-'"$n"',' <<< "$list") ]]; then
         echo "Invalid list '$list': numbers must be 1-$n" >&2; return 1
@@ -52,7 +57,7 @@ flags() {
     [[ $out == *T* ]] || { echo "Invalid list '$list': every detector excluded" >&2; return 1; }
     echo "${out% }"
 }
-mos1_flags=$(flags "${exclude[mos1_exclude]}" 7)
+flags "${exclude[mos1_exclude]}" 7 > /dev/null  # validate the user list now
 mos2_flags=$(flags "${exclude[mos2_exclude]}" 7)
 pn_flags=$(flags "${exclude[pn_exclude_quads]}" 4)
 
@@ -80,6 +85,22 @@ run() {
     if (( status )); then echo "Failed (status $status): $* (see $log)" >&2; exit "$status"; fi
 }
 
+# Failed MOS1 CCDs for one event file, from its EVENTS DATE-OBS (UHB, EPIC page):
+# CCD6 lost ~2005-03-09T01:30:00 UTC, CCD3 lost ~2012-12-11T06:51:00 UTC.
+mos1_lost() {
+    local file=$1 date
+    ftkeypar "$file[EVENTS]" DATE-OBS > /dev/null \
+        && [[ $(pget ftkeypar exist) == yes ]] && date=$(pget ftkeypar value) \
+        && date=$(tr -d "' " <<< "$date") && [[ -n $date ]] \
+        || { echo "No DATE-OBS in $file[EVENTS]" >&2; return 1; }
+    [[ $date =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2} ]] \
+        && date=$(date -u -d "${date:0:19}Z" +%s) \
+        || { echo "Unparseable DATE-OBS in $file: '$date'" >&2; return 1; }
+    if (( date >= $(date -u -d 2012-12-11T06:51:00Z +%s) )); then echo 3,6
+    elif (( date >= $(date -u -d 2005-03-09T01:30:00Z +%s) )); then echo 6
+    fi
+}
+
 found=0
 for instrument in mos1 mos2 pn; do
     for event in "$instrument"[SU][0-9][0-9][0-9]-allevc.fits; do
@@ -100,8 +121,13 @@ for instrument in mos1 mos2 pn; do
                 "${mask[@]}" "${common[@]}"
             run pnback "inspecfile=$prefix-fovt.pi" "inspecoot=$prefix-fovtoot.pi" "${common[@]}"
         else
-            flag_var=${instrument}_flags
-            common+=("ccds=${!flag_var}")
+            if [[ $instrument == mos1 ]]; then
+                lost=$(mos1_lost "$event")
+                ccds=$(flags "${exclude[mos1_exclude]}" 7 "$lost")
+            else
+                ccds=$mos2_flags
+            fi
+            common+=("ccds=$ccds")
             run mosspectra "eventfile=$event" "cornerfile=$prefix-spcorevc.fits" \
                 "${mask[@]}" "${common[@]}"
             run mosback "inspecfile=$prefix-fovt.pi" "${common[@]}"
