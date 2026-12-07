@@ -6,7 +6,9 @@ A reusable Bash pipeline for XMM-Newton EPIC analysis with ESAS (SAS), run on
 Palmetto. Stages: initialization, CIF/ODF setup, emproc/epproc, initial
 diagnostics, soft-proton and event-quality filtering, cheese source detection
 and masking, then combined products. Python helpers live in utils/.
-Keep the code simple: prefer short, readable scripts over long general ones.
+Write the simplest code that fully serves its purpose: nothing more, nothing
+less. Do not add options, checks, outputs, files or tests the owner did not ask
+for; anything beyond the purpose needs the owner's approval first.
 
 ## Conventions
 
@@ -33,7 +35,7 @@ Keep the code simple: prefer short, readable scripts over long general ones.
 
 `mask_sources ELOW_EV EHIGH_EV [OBS_DIRECTORY ...] [PARAM=VALUE ...]` accepts
 one cleaned exposure per instrument per observation. With no directories, use
-the observation selected by `ESAS_init`. Preflight rejects duplicate directories and ObsIDs,
+the observation selected by `ESAS_init`. Preflight rejects duplicate ObsIDs,
 limits pairwise pointing separation (`maxsep=1` arcmin by default, a pipeline
 choice), and orders observations by time. Joint cheese uses `--noclobber` to
 preserve the merged attitude. All cheese runs keep interim files (step 4 needs

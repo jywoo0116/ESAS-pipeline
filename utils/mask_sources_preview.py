@@ -56,20 +56,21 @@ def region_outline(row, sky_wcs, image_wcs):
     return image_wcs.all_world2pix(ra, dec, 0)
 
 
-def preview(image_path, output_directory, sigma, label, mosaic):
+SIGMA = 2.  # Gaussian sigma in pixels
+
+
+def preview(image_path, output_directory, label, mosaic):
     prefix, band = image_path.stem.rsplit("-fovim", 1)
     data, header = fits.getdata(image_path, header=True)
-    data = np.nan_to_num(np.asarray(data, dtype=float))
+    data = np.asarray(data, dtype=float)
     keep = fits.getdata(image_path.with_name(f"{prefix}-cheese{band}.fits")) > 0
-    if data.shape != keep.shape:
-        raise ValueError(f"Image and mask dimensions differ: {image_path}")
     wcs = WCS(header).celestial
     # Smooth at native resolution first, then mask for display.
-    smoothed = gaussian_filter(data, sigma=sigma, mode="constant", cval=0.)
+    smoothed = gaussian_filter(data, sigma=SIGMA, mode="constant", cval=0.)
     valid = np.ones(data.shape, bool)
     if mosaic:
         exposure = np.asarray(fits.getdata(image_path.with_name(f"{prefix}-fovim{band}exp.fits")), dtype=float)
-        smooth_exposure = gaussian_filter(exposure, sigma=sigma, mode="constant", cval=0.)
+        smooth_exposure = gaussian_filter(exposure, sigma=SIGMA, mode="constant", cval=0.)
         out_header = wcs.to_header()
         out_header["BUNIT"] = "count/s"
         out_header["HISTORY"] = "Quick look: counts / exposure, no background subtraction."
@@ -94,22 +95,20 @@ def preview(image_path, output_directory, sigma, label, mosaic):
         ax.set_ylabel("Declination")
         fig.colorbar(im, ax=ax, label="count/s per pixel" if mosaic else "Smoothed counts per pixel")
     sky_wcs = event_sky_wcs(image_path.with_name(f"{prefix}-allevc.fits"))
-    region_count = 0
     with fits.open(image_path.with_name(f"{prefix}-bkgreg{band}sky.fits")) as hdus:
         for row in hdus["REGION"].data:
             outline = region_outline(row, sky_wcs, wcs)
             if outline is not None:
                 axes[0].plot(*outline, color="white", linewidth=1.2)
-                region_count += 1
     axes[0].set_xlim(-.5, data.shape[1] - .5)
     axes[0].set_ylim(-.5, data.shape[0] - .5)
     kind = "counts / exposure, no background subtraction" if mosaic else "counts, no exposure/background correction"
     fig.suptitle(f"{label or header.get('OBS_ID', '')} | {prefix} | band {band} | {kind}\n"
-                 f"Gaussian σ={sigma:g} pixels; mask applied after smoothing; square-root scale")
+                 f"Gaussian σ={SIGMA:g} pixels; mask applied after smoothing; square-root scale")
     output = output_directory / (f"{prefix}-mosaic-preview.png" if mosaic else f"{prefix}-{band}-preview.png")
     fig.savefig(output, dpi=140)
     plt.close(fig)
-    print(f"Saved {output}; exclusion regions overlaid: {region_count}")
+    print(f"Saved {output}")
 
 
 def main():
@@ -117,15 +116,12 @@ def main():
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("output_directory", type=Path)
     parser.add_argument("images", type=Path, nargs="+")
-    parser.add_argument("--sigma", type=float, default=2., help="Gaussian sigma in pixels (default: 2)")
     parser.add_argument("--label", help="Override the observation label for joint products")
     parser.add_argument("--mosaic", action="store_true",
                         help="Show counts / exposure and write the quick-look mosaic FITS files")
     args = parser.parse_args()
-    if not np.isfinite(args.sigma) or args.sigma <= 0:
-        parser.error("--sigma must be finite and greater than zero")
     for image_path in args.images:
-        preview(image_path, args.output_directory, args.sigma, args.label, args.mosaic)
+        preview(image_path, args.output_directory, args.label, args.mosaic)
 
 
 if __name__ == "__main__":

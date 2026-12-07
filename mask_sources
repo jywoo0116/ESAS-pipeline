@@ -9,16 +9,11 @@
 set -euo pipefail
 shopt -s nullglob
 
-usage() {
-    printf 'Usage: %s ELOW_EV EHIGH_EV [OBS_DIRECTORY ...] [PARAM=VALUE ...]\n' "${0##*/}"
-    printf 'Example: %s 2000 7000 obs/0123456789 obs/0123456790 mlmin=20\n' "${0##*/}"
-    printf 'One energy band. Defaults: scale=0.4 mlmin=15 ratetotal=0.2 dist=50 maxsep=1 (arcmin).\n'
-    printf 'Other cheese parameters can be supplied as key=value; input files are discovered.\n'
-}
-if [[ ${1:-} == -h || ${1:-} == --help ]]; then usage; exit 0; fi
-if (( $# < 2 )) || [[ ! $1 =~ ^[0-9]+$ || ! $2 =~ ^[0-9]+$ ]]; then usage >&2; exit 1; fi
-elow=$((10#$1)); ehigh=$((10#$2)); shift 2
-(( elow > 0 && ehigh > elow )) || { echo 'Require 0 < ELOW_EV < EHIGH_EV.' >&2; exit 1; }
+if (( $# < 2 )); then
+    echo "Usage: ${0##*/} ELOW_EV EHIGH_EV [OBS_DIRECTORY ...] [CHEESE_PARAM=VALUE ...] [maxsep=ARCMIN]" >&2
+    exit 1
+fi
+elow=$1; ehigh=$2; shift 2
 pipeline_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 declare -A settings=([scale]=0.4 [mlmin]=15 [ratetotal]=0.2 [dist]=50)
 maxsep=1
@@ -26,15 +21,8 @@ observations=()
 for arg in "$@"; do
     if [[ $arg == *=* ]]; then
         key=${arg%%=*}
-        case "$key" in
-            mos1file|mos2file|pnfile|pnootfile|elowlist|ehighlist|keepinterfiles)
-                echo "$key is set from the observations and energy arguments." >&2; exit 1 ;;
-        esac
-        [[ $key =~ ^[a-z][a-z0-9]*$ ]] || { echo "Invalid parameter: $key" >&2; exit 1; }
-        if [[ $key == maxsep ]]; then maxsep=${arg#*=}; continue; fi
-        settings[$key]=${arg#*=}
+        if [[ $key == maxsep ]]; then maxsep=${arg#*=}; else settings[$key]=${arg#*=}; fi
     else
-        [[ -d $arg/analysis ]] || { echo "No analysis/ directory in $arg" >&2; exit 1; }
         observations+=("$(cd -- "$arg" && pwd -P)")
     fi
 done
@@ -177,4 +165,3 @@ done
 run python "$pipeline_dir/utils/mask_sources_preview.py" "$diag" "${joint_images[@]}" --mosaic \
     --label "Joint: ${observations[*]##*/}"
 printf 'Completed. Joint products in %s; FITS mosaics and previews in %s\n' "$outdir" "$diag"
-printf '%s\n' 'Inspect the exclusion regions and the masked/unmasked mosaics before continuing.'
