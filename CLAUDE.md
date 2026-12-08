@@ -58,7 +58,9 @@ camera's renamed products (P-fovt-LABEL.pi, P-LABEL.rmf, ...). MOS1 always exclu
 after 2005-03-09T01:30, CCD3 after 2012-12-11T06:51 UTC; UHB EPIC page);
 `mos1_exclude` only adds to that. MOS2 CCDs and pn quadrants (1-4) are
 user-chosen. Selections are passed identically to spectra and back. MOS and pn use the native default corner
-files.
+files. Each exposure runs spectra, back, diagnostics and renaming in its own
+subshell; a failure skips only that exposure, failures are listed at the end
+and the exit status is nonzero.
 
 An earlier draft is preserved on tag archive/mask-sources-review; it became
 too long, and the aim is a simpler version.

@@ -32,6 +32,8 @@ usage() {
     printf 'MOS lists are CCD numbers 1-7; pn lists are QUADRANTS 1-4 (pn tasks cannot select CCDs).\n'
     printf 'Spectra keep the full spectral range; ELOW/EHIGH set only the image band and are\n'
     printf 'passed identically to the spectra and back tasks, as are the detector selections.\n'
+    printf 'A failure in one exposure skips only that exposure; the others continue, successes and\n'
+    printf 'failures are listed at the end, and the exit status is nonzero if any failed.\n'
     printf 'Uses every mos1/mos2/pn [SU]NNN-allevc.fits (and pn -allevcoot.fits) in\n'
     printf '$ESAS_ANALYSIS_DIR, with the -bkgregtdet/-bkgregtsky.fits from mask_sources.\n'
     printf 'Corners: native default corner filenames for MOS and pn.\n'
@@ -184,47 +186,66 @@ add_suffix() {
     done
 }
 
-found=0
+# One exposure: spectra -> back -> diagnostics -> optional rename. Called in a subshell
+# (below) with errexit on, so a failure (run() exits) skips only this exposure's remaining steps.
+process() {
+    set -e
+    local prefix=${event%-allevc.fits} needed file common region mask lost ccds
+    needed=("$prefix-bkgregtdet.fits" "$prefix-bkgregtsky.fits")
+    [[ $instrument == pn ]] && needed+=("$prefix-allevcoot.fits")
+    for file in "${needed[@]}"; do
+        [[ -f $file ]] || { echo "Missing $file (run mask_sources first)" >&2; exit 1; }
+    done
+    common=("elow=$elow" "ehigh=$ehigh")
+    if [[ -n ${regionfile[$instrument]:-} ]]; then
+        region=(withregion=yes "regionfile=${regionfile[$instrument]}")
+    else
+        region=(withregion=no)
+    fi
+    mask=("${region[@]}" withsrcrem=yes "masksky=$prefix-bkgregtsky.fits"
+          "maskdet=$prefix-bkgregtdet.fits" keepinterfiles=yes)
+    if [[ $instrument == pn ]]; then
+        common+=("quads=$pn_flags")
+        run pnspectra "eventfile=$event" "ootevtfile=$prefix-allevcoot.fits" \
+            "${mask[@]}" "${common[@]}"
+        run pnback "inspecfile=$prefix-fovt.pi" "inspecoot=$prefix-fovtoot.pi" withplotfiles=yes "${common[@]}"
+        collect_qdp "$prefix"
+        [[ -z ${label[pn]:-} ]] || add_suffix "$prefix" "${label[pn]}"
+    else
+        if [[ $instrument == mos1 ]]; then
+            lost=$(mos1_lost "$event")
+            ccds=$(flags "${exclude[mos1_exclude]}" 7 "$lost")
+        else
+            ccds=$mos2_flags
+        fi
+        common+=("ccds=$ccds")
+        run mosspectra "eventfile=$event" \
+            "${mask[@]}" "${common[@]}"
+        run mosback "inspecfile=$prefix-fovt.pi" withplotfiles=yes "${common[@]}"
+        collect_qdp "$prefix"
+        [[ -z ${label[$instrument]:-} ]] || add_suffix "$prefix" "${label[$instrument]}"
+    fi
+}
+
+# errexit is switched off around the subshell (in an if/|| context it would be ignored
+# inside) and re-enabled by process itself. commands.sh gets the same wrapper, so a
+# replay also continues past a failed exposure.
+found=0 ok=() failed=()
 for instrument in mos1 mos2 pn; do
     for event in "$instrument"[SU][0-9][0-9][0-9]-allevc.fits; do
         found=1
-        prefix=${event%-allevc.fits}
-        needed=("$prefix-bkgregtdet.fits" "$prefix-bkgregtsky.fits")
-        [[ $instrument == pn ]] && needed+=("$prefix-allevcoot.fits")
-        for file in "${needed[@]}"; do
-            [[ -f $file ]] || { echo "Missing $file (run mask_sources first)" >&2; exit 1; }
-        done
-        common=("elow=$elow" "ehigh=$ehigh")
-        if [[ -n ${regionfile[$instrument]:-} ]]; then
-            region=(withregion=yes "regionfile=${regionfile[$instrument]}")
-        else
-            region=(withregion=no)
-        fi
-        mask=("${region[@]}" withsrcrem=yes "masksky=$prefix-bkgregtsky.fits"
-              "maskdet=$prefix-bkgregtdet.fits" keepinterfiles=yes)
-        if [[ $instrument == pn ]]; then
-            common+=("quads=$pn_flags")
-            run pnspectra "eventfile=$event" "ootevtfile=$prefix-allevcoot.fits" \
-                "${mask[@]}" "${common[@]}"
-            run pnback "inspecfile=$prefix-fovt.pi" "inspecoot=$prefix-fovtoot.pi" withplotfiles=yes "${common[@]}"
-            collect_qdp "$prefix"
-            [[ -z ${label[pn]:-} ]] || add_suffix "$prefix" "${label[pn]}"
-        else
-            if [[ $instrument == mos1 ]]; then
-                lost=$(mos1_lost "$event")
-                ccds=$(flags "${exclude[mos1_exclude]}" 7 "$lost")
-            else
-                ccds=$mos2_flags
-            fi
-            common+=("ccds=$ccds")
-            run mosspectra "eventfile=$event" \
-                "${mask[@]}" "${common[@]}"
-            run mosback "inspecfile=$prefix-fovt.pi" withplotfiles=yes "${common[@]}"
-            collect_qdp "$prefix"
-            [[ -z ${label[$instrument]:-} ]] || add_suffix "$prefix" "${label[$instrument]}"
-        fi
+        printf 'set +e\n(\nset -e\n' >> "$commands"
+        set +e
+        ( process )
+        status=$?
+        set -e
+        printf ')\nset -e\n' >> "$commands"
+        if (( status )); then failed+=("${event%-allevc.fits}"); else ok+=("${event%-allevc.fits}"); fi
     done
 done
 (( found )) || { echo "No cleaned events in $ESAS_ANALYSIS_DIR" >&2; exit 1; }
+printf 'Succeeded (%d): %s\n' "${#ok[@]}" "${ok[*]:-none}"
+printf 'Failed (%d): %s\n' "${#failed[@]}" "${failed[*]:-none}"
+if (( ${#failed[@]} )); then echo "See $log" >&2; exit 1; fi
 printf 'Completed. Products in %s; log, commands and QDP/PNG diagnostics in %s\n' "$ESAS_ANALYSIS_DIR" "$diag"
 printf '%s\n' 'Inspect the spectra, QPB spectra/images and native background QDP/PNG diagnostics for flares, anomalous CCDs and background mismatch; then continue the ESAS chain (rotdet2sky, mosaicmerge, binadaptmerge).'
