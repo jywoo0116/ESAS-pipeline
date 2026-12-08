@@ -24,7 +24,8 @@ usage() {
     printf 'passed identically to the spectra and back tasks, as are the detector selections.\n'
     printf 'Uses every mos1/mos2/pn [SU]NNN-allevc.fits (and pn -allevcoot.fits) in\n'
     printf '$ESAS_ANALYSIS_DIR, with the -bkgregtdet/-bkgregtsky.fits from mask_sources.\n'
-    printf 'Products stay in analysis/; log and commands.sh go in $ESAS_DIAG_DIR/spectra_back/.\n'
+    printf 'Products stay in analysis/; log, commands.sh and the background diagnostic QDP files\n'
+    printf 'with PNG renderings go in $ESAS_DIAG_DIR/spectra_back/.\n'
 }
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then usage; exit 0; fi
 
@@ -101,6 +102,33 @@ mos1_lost() {
     fi
 }
 
+# Move one exposure's background diagnostic QDP files to $diag and render each to a
+# same-basename PNG with native qdp/PGPLOT (as filter_gti_evt). qdp can exit 0 after a
+# plot failure, so each PNG goes to a fresh nonempty-checked temporary name first.
+collect_qdp() {
+    local prefix=$1 qdp base tmp
+    local files=("$prefix"-*.qdp)
+    (( ${#files[@]} )) || echo "Warning: no $prefix-*.qdp from background task" >&2
+    for qdp in "${files[@]}"; do
+        mv -f -- "$qdp" "$diag/"
+        base=${qdp%.qdp}
+        tmp=$(cd -- "$diag" && mktemp --suffix=.png "$base.XXXXXX")
+        {
+            printf 'mv -f %q %q\ncd %q\n' "$qdp" "$diag/" "$diag"
+            printf 'printf %q | PGPLOT_TYPE=/null qdp %q >> %q 2>&1\n' \
+                "hardcopy $tmp/png"$'\nquit\n' "$qdp" "$log"
+            printf 'mv -f %q %q\ncd %q\n' "$tmp" "$base.png" "$ESAS_ANALYSIS_DIR"
+        } >> "$commands"
+        printf 'Rendering %s\n' "$diag/$base.png"
+        if ! (cd -- "$diag" && printf 'hardcopy %s/png\nquit\n' "$tmp" \
+                | PGPLOT_TYPE=/null qdp "$qdp" >> "$log" 2>&1) || [[ ! -s $diag/$tmp ]]; then
+            rm -f -- "$diag/$tmp"
+            echo "Failed to render $qdp to PNG (see $log)" >&2; exit 1
+        fi
+        mv -f -- "$diag/$tmp" "$diag/$base.png"
+    done
+}
+
 found=0
 for instrument in mos1 mos2 pn; do
     for event in "$instrument"[SU][0-9][0-9][0-9]-allevc.fits; do
@@ -119,7 +147,8 @@ for instrument in mos1 mos2 pn; do
             run pnspectra "eventfile=$event" "ootevtfile=$prefix-allevcoot.fits" \
                 "cornerfile=$prefix-spcorevc.fits" "ootcornfile=$prefix-spcorevcoot.fits" \
                 "${mask[@]}" "${common[@]}"
-            run pnback "inspecfile=$prefix-fovt.pi" "inspecoot=$prefix-fovtoot.pi" "${common[@]}"
+            run pnback "inspecfile=$prefix-fovt.pi" "inspecoot=$prefix-fovtoot.pi" withplotfiles=yes "${common[@]}"
+            collect_qdp "$prefix"
         else
             if [[ $instrument == mos1 ]]; then
                 lost=$(mos1_lost "$event")
@@ -130,10 +159,11 @@ for instrument in mos1 mos2 pn; do
             common+=("ccds=$ccds")
             run mosspectra "eventfile=$event" "cornerfile=$prefix-spcorevc.fits" \
                 "${mask[@]}" "${common[@]}"
-            run mosback "inspecfile=$prefix-fovt.pi" "${common[@]}"
+            run mosback "inspecfile=$prefix-fovt.pi" withplotfiles=yes "${common[@]}"
+            collect_qdp "$prefix"
         fi
     done
 done
 (( found )) || { echo "No cleaned events in $ESAS_ANALYSIS_DIR" >&2; exit 1; }
-printf 'Completed. Products in %s; log and commands in %s\n' "$ESAS_ANALYSIS_DIR" "$diag"
-printf '%s\n' 'Inspect the spectra and QPB spectra/images for flares, anomalous CCDs and background mismatch; then continue the ESAS chain (rotdet2sky, mosaicmerge, binadaptmerge).'
+printf 'Completed. Products in %s; log, commands and QDP/PNG diagnostics in %s\n' "$ESAS_ANALYSIS_DIR" "$diag"
+printf '%s\n' 'Inspect the spectra, QPB spectra/images and native background QDP/PNG diagnostics for flares, anomalous CCDs and background mismatch; then continue the ESAS chain (rotdet2sky, mosaicmerge, binadaptmerge).'
