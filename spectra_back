@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Full-field spectra and QPB spectra/images for one observation (ESAS cookbook
+# Spectra (full field, or per-camera region file) and QPB spectra/images for one observation (ESAS cookbook
 # 5.13.1-5.13.2): mosspectra/pnspectra, then mosback/pnback. Source SAS.sh and run
 # ESAS_init first; run after mask_sources, whose per-exposure bkgregtdet/bkgregtsky
-# tables remove the point sources (withregion=no, withsrcrem=yes). Cleaned
+# tables remove the point sources (withsrcrem=yes). Cleaned
 # exposures of this one observation only; never merged events.
 # Corners: spectra write their own fresh corner files (-spcorevc, -spcorevcoot),
 # leaving the espfilt -corevc files untouched (cookbook 5.13.1 recommends this).
@@ -10,8 +10,10 @@ set -euo pipefail
 shopt -s nullglob
 
 usage() {
-    printf 'Usage: %s [ELOW_EV EHIGH_EV] [mos1_exclude=LIST] [mos2_exclude=LIST] [pn_exclude_quads=LIST] [suffix=LABEL]\n' "${0##*/}"
-    printf 'Examples:\n  spectra_back\n  spectra_back 2000 7000 mos1_exclude=4\n  spectra_back suffix=reg1 mos1_exclude=4\n'
+    printf 'Usage: %s [ELOW_EV EHIGH_EV] [mos1_exclude=LIST] [mos2_exclude=LIST] [pn_exclude_quads=LIST]\n' "${0##*/}"
+    printf '       [mos1_regionfile=PATH] [mos2_regionfile=PATH] [pn_regionfile=PATH]\n'
+    printf 'Examples:\n  spectra_back\n  spectra_back 2000 7000 mos1_exclude=4\n'
+    printf '  spectra_back mos1_regionfile=regmos1.txt mos2_regionfile=regmos2.txt pn_regionfile=regpn.txt\n'
     printf '  spectra_back mos2_exclude=5 pn_exclude_quads=2\n'
     printf 'Defaults: energy 2000 7000 eV; mos1_exclude=none; mos2_exclude=none; pn_exclude_quads=none\n'
     printf 'MOS1 CCDs lost to micrometeoroids are always excluded by DATE-OBS of each MOS1\n'
@@ -19,11 +21,14 @@ usage() {
     printf '(https://heasarc.gsfc.nasa.gov/docs/xmm/uhb/epic.html). mos1_exclude adds to that\n'
     printf 'baseline and cannot re-enable those CCDs; none means no additional exclusions.\n'
     printf 'mos2_exclude and pn_exclude_quads are used as given.\n'
-    printf 'suffix=LABEL (letters, digits, _ and -) renames the per-exposure products a rerun would\n'
-    printf 'overwrite once spectra and background finish (cookbook 5.13.2): P-fovt.pi, P-bkg.pi,\n'
-    printf 'P.rmf, P.arf, P-fovimspdet.fits (pn also P-fovtoot.pi, P-fovtootsub.pi) become\n'
-    printf 'P-fovt-LABEL.pi etc. (P-LABEL.rmf/.arf), and BACKFILE/RESPFILE/ANCRFILE are updated.\n'
-    printf 'Without suffix the native names are kept.\n'
+    printf 'A camera is full field (withregion=no) by default. With CAMERA_regionfile=PATH (relative to\n'
+    printf '$ESAS_ANALYSIS_DIR) its spectra task gets withregion=yes regionfile=PATH. The file is an\n'
+    printf 'ASCII SAS selection expression in DETX/DETY (cookbook 5.13.1), not a DS9 sky region; give\n'
+    printf 'each camera its own, appropriate to your observation. The basename minus its last extension\n'
+    printf '(reg1.txt -> reg1) labels that camera: after spectra and background finish (cookbook\n'
+    printf '5.13.2) P-fovt.pi, P-bkg.pi, P.rmf, P.arf, P-fovimspdet.fits (pn also P-fovtoot.pi,\n'
+    printf 'P-fovtootsub.pi) become P-fovt-reg1.pi etc. (P-reg1.rmf/.arf), and BACKFILE/RESPFILE/\n'
+    printf 'ANCRFILE are updated. Cameras without a regionfile keep the native names.\n'
     printf 'MOS lists are CCD numbers 1-7; pn lists are QUADRANTS 1-4 (pn tasks cannot select CCDs).\n'
     printf 'Spectra keep the full spectral range; ELOW/EHIGH set only the image band and are\n'
     printf 'passed identically to the spectra and back tasks, as are the detector selections.\n'
@@ -39,14 +44,12 @@ if (( $# >= 2 )) && [[ $1 =~ ^[0-9]+$ && $2 =~ ^[0-9]+$ ]]; then
     elow=$((10#$1)) ehigh=$((10#$2)); shift 2
 fi
 if (( elow <= 0 || ehigh <= elow )); then echo 'Require 0 < ELOW_EV < EHIGH_EV' >&2; exit 1; fi
-suffix=
+declare -A regionfile=()
 declare -A exclude=([mos1_exclude]=none [mos2_exclude]=none [pn_exclude_quads]=none)
 for arg in "$@"; do
     case $arg in
         mos1_exclude=*|mos2_exclude=*|pn_exclude_quads=*) exclude[${arg%%=*}]=${arg#*=} ;;
-        suffix=*) suffix=${arg#*=}
-            [[ $suffix =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ ]] \
-                || { echo "Invalid suffix '$suffix': use letters, digits, _ and -" >&2; exit 1; } ;;
+        mos1_regionfile=*|mos2_regionfile=*|pn_regionfile=*) regionfile[${arg%%_*}]=${arg#*=} ;;
         *) usage >&2; exit 1 ;;
     esac
 done
@@ -74,6 +77,15 @@ pn_flags=$(flags "${exclude[pn_exclude_quads]}" 4)
 pipeline_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 source "$pipeline_dir/utils/pipeline_env.sh"
 cd -- "$ESAS_ANALYSIS_DIR"
+declare -A label=()
+for instrument in "${!regionfile[@]}"; do
+    [[ -s ${regionfile[$instrument]} ]] \
+        || { echo "${instrument}_regionfile '${regionfile[$instrument]}' is missing, unreadable or empty" >&2; exit 1; }
+    base=${regionfile[$instrument]##*/}
+    label[$instrument]=${base%.*}
+    [[ ${label[$instrument]} =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] \
+        || { echo "Cannot use '$base' as a product label: use letters, digits, _, . and -" >&2; exit 1; }
+done
 diag="$ESAS_DIAG_DIR/spectra_back"
 mkdir -p -- "$diag"
 log="$diag/spectra_back.log"
@@ -142,14 +154,14 @@ collect_qdp() {
 # point BACKFILE/RESPFILE/ANCRFILE in the renamed spectra at the renamed files.
 # pn OOT names are the SAS 22.1 native ones (-fovtoot.pi, -fovtootsub.pi).
 add_suffix() {
-    local prefix=$1 old new file key val
+    local prefix=$1 suffix=$2 old new file key val
     local -A map=()
     local olds=("$prefix-fovt.pi" "$prefix-bkg.pi" "$prefix.rmf" "$prefix.arf" "$prefix-fovimspdet.fits")
     [[ $instrument == pn ]] && olds+=("$prefix-fovtoot.pi" "$prefix-fovtootsub.pi")
     for old in "${olds[@]}"; do
         new=${old%.*}-$suffix.${old##*.}
         [[ -f $old ]] || { echo "Missing $old to rename" >&2; exit 1; }
-        [[ ! -e $new ]] || { echo "$new exists; use another suffix" >&2; exit 1; }
+        [[ ! -e $new ]] || { echo "$new exists; use another region file name" >&2; exit 1; }
         map[$old]=$new
     done
     for old in "${olds[@]}"; do run mv -- "$old" "${map[$old]}"; done
@@ -175,7 +187,12 @@ for instrument in mos1 mos2 pn; do
             [[ -f $file ]] || { echo "Missing $file (run mask_sources first)" >&2; exit 1; }
         done
         common=("elow=$elow" "ehigh=$ehigh")
-        mask=(withregion=no withsrcrem=yes "masksky=$prefix-bkgregtsky.fits"
+        if [[ -n ${regionfile[$instrument]:-} ]]; then
+            region=(withregion=yes "regionfile=${regionfile[$instrument]}")
+        else
+            region=(withregion=no)
+        fi
+        mask=("${region[@]}" withsrcrem=yes "masksky=$prefix-bkgregtsky.fits"
               "maskdet=$prefix-bkgregtdet.fits" keepinterfiles=yes)
         if [[ $instrument == pn ]]; then
             common+=("quads=$pn_flags")
@@ -184,7 +201,7 @@ for instrument in mos1 mos2 pn; do
                 "${mask[@]}" "${common[@]}"
             run pnback "inspecfile=$prefix-fovt.pi" "inspecoot=$prefix-fovtoot.pi" withplotfiles=yes "${common[@]}"
             collect_qdp "$prefix"
-            [[ -z $suffix ]] || add_suffix "$prefix"
+            [[ -z ${label[pn]:-} ]] || add_suffix "$prefix" "${label[pn]}"
         else
             if [[ $instrument == mos1 ]]; then
                 lost=$(mos1_lost "$event")
@@ -197,7 +214,7 @@ for instrument in mos1 mos2 pn; do
                 "${mask[@]}" "${common[@]}"
             run mosback "inspecfile=$prefix-fovt.pi" withplotfiles=yes "${common[@]}"
             collect_qdp "$prefix"
-            [[ -z $suffix ]] || add_suffix "$prefix"
+            [[ -z ${label[$instrument]:-} ]] || add_suffix "$prefix" "${label[$instrument]}"
         fi
     done
 done
