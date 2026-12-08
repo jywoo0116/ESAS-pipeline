@@ -178,7 +178,7 @@ add_suffix() {
         for key in BACKFILE RESPFILE ANCRFILE; do
             ftkeypar "$file[SPECTRUM]" "$key" > /dev/null && [[ $(pget ftkeypar exist) == yes ]] || continue
             val=$(pget ftkeypar value); val=$(tr -d "' " <<< "$val"); val=${val##*/}
-            [[ -n ${map[$val]:-} ]] && run fparkey "${map[$val]}" "$file[SPECTRUM]" "$key"
+            if [[ -n $val && -n ${map[$val]:-} ]]; then run fparkey "${map[$val]}" "$file[SPECTRUM]" "$key"; fi
         done
     done
 }
