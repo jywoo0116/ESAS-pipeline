@@ -125,7 +125,8 @@ mos1_lost() {
 
 # Move one exposure's background diagnostic QDP files to $diag and render each to a
 # same-basename PNG with native qdp/PGPLOT (as filter_gti_evt). qdp can exit 0 after a
-# plot failure, so each PNG goes to a fresh nonempty-checked temporary name first.
+# plot failure, so each PNG is written to a not-yet-existing name in a fresh temporary
+# directory and checked nonempty before it replaces the final name.
 collect_qdp() {
     local prefix=$1 qdp base tmp
     local files=("$prefix"-*.qdp)
@@ -133,20 +134,21 @@ collect_qdp() {
     for qdp in "${files[@]}"; do
         mv -f -- "$qdp" "$diag/"
         base=${qdp%.qdp}
-        tmp=$(cd -- "$diag" && mktemp --suffix=.png "$base.XXXXXX")
+        tmp=$(cd -- "$diag" && mktemp -d "$base.XXXXXX")
         {
             printf 'mv -f %q %q\ncd %q\n' "$qdp" "$diag/" "$diag"
             printf 'printf %q | PGPLOT_TYPE=/null qdp %q >> %q 2>&1\n' \
-                "hardcopy $tmp/png"$'\nquit\n' "$qdp" "$log"
-            printf 'mv -f %q %q\ncd %q\n' "$tmp" "$base.png" "$ESAS_ANALYSIS_DIR"
+                "hardcopy $tmp/p.png/png"$'\nquit\n' "$qdp" "$log"
+            printf 'mv -f %q %q\nrmdir %q\ncd %q\n' "$tmp/p.png" "$base.png" "$tmp" "$ESAS_ANALYSIS_DIR"
         } >> "$commands"
         printf 'Rendering %s\n' "$diag/$base.png"
-        if ! (cd -- "$diag" && printf 'hardcopy %s/png\nquit\n' "$tmp" \
-                | PGPLOT_TYPE=/null qdp "$qdp" >> "$log" 2>&1) || [[ ! -s $diag/$tmp ]]; then
-            rm -f -- "$diag/$tmp"
+        if ! (cd -- "$diag" && printf 'hardcopy %s/p.png/png\nquit\n' "$tmp" \
+                | PGPLOT_TYPE=/null qdp "$qdp" >> "$log" 2>&1) || [[ ! -s $diag/$tmp/p.png ]]; then
+            rm -f -- "$diag/$tmp/p.png"; rmdir -- "$diag/$tmp"
             echo "Failed to render $qdp to PNG (see $log)" >&2; exit 1
         fi
-        mv -f -- "$diag/$tmp" "$diag/$base.png"
+        mv -f -- "$diag/$tmp/p.png" "$diag/$base.png"
+        rmdir -- "$diag/$tmp"
     done
 }
 
