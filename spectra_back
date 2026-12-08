@@ -210,7 +210,9 @@ for instrument in mos1 mos2 pn; do
             common+=("quads=$pn_flags")
             for file in "$prefix-corevc" "$prefix-corevcoot"; do
                 if [[ -e $file.fits && ! -e $file-before-spectra.fits ]]; then
+                    printf 'if [[ -e %q && ! -e %q ]]; then\n' "$file.fits" "$file-before-spectra.fits" >> "$commands"
                     run mv -- "$file.fits" "$file-before-spectra.fits"
+                    printf 'fi\n' >> "$commands"
                 fi
             done
             run pnspectra "eventfile=$event" "ootevtfile=$prefix-allevcoot.fits" \
