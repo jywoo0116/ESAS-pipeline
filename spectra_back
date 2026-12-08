@@ -136,13 +136,13 @@ collect_qdp() {
         base=${qdp%.qdp}
         tmp=$(cd -- "$diag" && mktemp -d "$base.XXXXXX")
         {
-            printf 'mv -f %q %q\ncd %q\n' "$qdp" "$diag/" "$diag"
+            printf 'mv -f %q %q\ncd %q\nmkdir -- %q\n' "$qdp" "$diag/" "$diag" "$tmp"
             printf 'printf %q | PGPLOT_TYPE=/null qdp %q >> %q 2>&1\n' \
-                "hardcopy $tmp/p.png/png"$'\nquit\n' "$qdp" "$log"
+                "cpd $tmp/p.png/png"$'\nplot\ncpd\nquit\n' "$qdp" "$log"
             printf 'mv -f %q %q\nrmdir %q\ncd %q\n' "$tmp/p.png" "$base.png" "$tmp" "$ESAS_ANALYSIS_DIR"
         } >> "$commands"
         printf 'Rendering %s\n' "$diag/$base.png"
-        if ! (cd -- "$diag" && printf 'hardcopy %s/p.png/png\nquit\n' "$tmp" \
+        if ! (cd -- "$diag" && printf 'cpd %s/p.png/png\nplot\ncpd\nquit\n' "$tmp" \
                 | PGPLOT_TYPE=/null qdp "$qdp" >> "$log" 2>&1) || [[ ! -s $diag/$tmp/p.png ]]; then
             rm -f -- "$diag/$tmp/p.png"; rmdir -- "$diag/$tmp"
             echo "Failed to render $qdp to PNG (see $log)" >&2; exit 1
