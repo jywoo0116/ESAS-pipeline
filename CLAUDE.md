@@ -58,7 +58,7 @@ camera's renamed products (P-fovt-LABEL.pi, P-LABEL.rmf, ...). MOS1 always exclu
 after 2005-03-09T01:30, CCD3 after 2012-12-11T06:51 UTC; UHB EPIC page);
 `mos1_exclude` only adds to that. MOS2 CCDs and pn quadrants (1-4) are
 user-chosen. Selections are passed identically to spectra and back. MOS spectra write their own -spcorevc corner files;
-pn uses the native default -corevc/-corevcoot files, moving existing ones once to -before-spectra.
+pn uses the native default -corevc/-corevcoot files.
 
 An earlier draft is preserved on tag archive/mask-sources-review; it became
 too long, and the aim is a simpler version.

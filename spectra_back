@@ -4,10 +4,8 @@
 # ESAS_init first; run after mask_sources, whose per-exposure bkgregtdet/bkgregtsky
 # tables remove the point sources (withsrcrem=yes). Cleaned
 # exposures of this one observation only; never merged events.
-# Corners: MOS writes its own corner file (-spcorevc), leaving the espfilt -corevc untouched.
-# pn uses the native default corner files (-corevc, -corevcoot; cookbook 5.13.1): explicit
-# pn cornerfile/ootcornfile overrides alias to one file in the installed SAS 22.1. An existing
-# espfilt pn -corevc/-corevcoot.fits is first moved once to -before-spectra.fits (kept on reruns).
+# Corners: MOS writes its own corner file (-spcorevc). pn uses the native default corner files
+# (cookbook 5.13.1) because explicit pn cornerfile/ootcornfile names alias in the installed SAS 22.1.
 set -euo pipefail
 shopt -s nullglob
 
@@ -36,9 +34,7 @@ usage() {
     printf 'passed identically to the spectra and back tasks, as are the detector selections.\n'
     printf 'Uses every mos1/mos2/pn [SU]NNN-allevc.fits (and pn -allevcoot.fits) in\n'
     printf '$ESAS_ANALYSIS_DIR, with the -bkgregtdet/-bkgregtsky.fits from mask_sources.\n'
-    printf 'Corners: MOS uses its own -spcorevc.fits. pn uses the native default -corevc/-corevcoot.fits\n'
-    printf '(explicit pn corner names alias in SAS 22.1); an existing espfilt one is first moved once\n'
-    printf 'to -corevc-before-spectra.fits (-corevcoot-before-spectra.fits) and kept on reruns.\n'
+    printf 'Corners: MOS uses its own -spcorevc.fits; pn uses the native default corner files.\n'
     printf 'Products stay in analysis/; log, commands.sh and the background diagnostic QDP files\n'
     printf 'with PNG renderings go in $ESAS_DIAG_DIR/spectra_back/.\n'
 }
@@ -208,13 +204,6 @@ for instrument in mos1 mos2 pn; do
               "maskdet=$prefix-bkgregtdet.fits" keepinterfiles=yes)
         if [[ $instrument == pn ]]; then
             common+=("quads=$pn_flags")
-            for file in "$prefix-corevc" "$prefix-corevcoot"; do
-                if [[ -e $file.fits && ! -e $file-before-spectra.fits ]]; then
-                    printf 'if [[ -e %q && ! -e %q ]]; then\n' "$file.fits" "$file-before-spectra.fits" >> "$commands"
-                    run mv -- "$file.fits" "$file-before-spectra.fits"
-                    printf 'fi\n' >> "$commands"
-                fi
-            done
             run pnspectra "eventfile=$event" "ootevtfile=$prefix-allevcoot.fits" \
                 "${mask[@]}" "${common[@]}"
             run pnback "inspecfile=$prefix-fovt.pi" "inspecoot=$prefix-fovtoot.pi" withplotfiles=yes "${common[@]}"
