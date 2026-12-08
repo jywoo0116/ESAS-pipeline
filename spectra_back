@@ -130,25 +130,30 @@ mos1_lost() {
 collect_qdp() {
     local prefix=$1 qdp base tmp
     local files=("$prefix"-*.qdp)
+    # Plot from a temporary copy in which nonfinite values (e.g. log of zero) are QDP's NO.
+    local nf='{for(i=1;i<=NF;i++) if(tolower($i) ~ /^[-+]?(nan|inf|infinity)$/) $i="NO"} 1'
     (( ${#files[@]} )) || echo "Warning: no $prefix-*.qdp from background task" >&2
     for qdp in "${files[@]}"; do
         mv -f -- "$qdp" "$diag/"
         base=${qdp%.qdp}
         tmp=$(cd -- "$diag" && mktemp -d "$base.XXXXXX")
         {
-            printf 'mv -f %q %q\ncd %q\nmkdir -- %q\n' "$qdp" "$diag/" "$diag" "$tmp"
+            printf 'mv -f %q %q\nmkdir -- %q\ncd %q\n' "$qdp" "$diag/" "$diag/$tmp" "$diag/$tmp"
+            printf 'awk %q %q > %q\n' "$nf" "$diag/$qdp" "$qdp"
             printf 'printf %q | PGPLOT_TYPE=/null qdp %q >> %q 2>&1\n' \
-                "cpd $tmp/p.png/png"$'\nplot\ncpd\nquit\n' "$qdp" "$log"
-            printf 'mv -f %q %q\nrmdir %q\ncd %q\n' "$tmp/p.png" "$base.png" "$tmp" "$ESAS_ANALYSIS_DIR"
+                $'cpd p.png/png\nplot\ncpd\nquit\n' "$qdp" "$log"
+            printf 'mv -f %q %q\nrm -- %q\ncd ..\nrmdir %q\ncd %q\n' \
+                p.png "$diag/$base.png" "$qdp" "$tmp" "$ESAS_ANALYSIS_DIR"
         } >> "$commands"
-        printf 'Rendering %s\n' "$diag/$base.png"
-        if ! (cd -- "$diag" && printf 'cpd %s/p.png/png\nplot\ncpd\nquit\n' "$tmp" \
-                | PGPLOT_TYPE=/null qdp "$qdp" >> "$log" 2>&1) || [[ ! -s $diag/$tmp/p.png ]]; then
-            rm -f -- "$diag/$tmp/p.png"; rmdir -- "$diag/$tmp"
+        printf 'Rendering %s (nonfinite plot values become NO in a temporary copy)\n' "$diag/$base.png" | tee -a "$log"
+        if ! (cd -- "$diag/$tmp" && awk "$nf" "$diag/$qdp" > "$qdp" \
+                && printf 'cpd p.png/png\nplot\ncpd\nquit\n' | PGPLOT_TYPE=/null qdp "$qdp") >> "$log" 2>&1 \
+                || [[ ! -s $diag/$tmp/p.png ]]; then
+            rm -f -- "$diag/$tmp/p.png" "$diag/$tmp/$qdp"; rmdir -- "$diag/$tmp"
             echo "Failed to render $qdp to PNG (see $log)" >&2; exit 1
         fi
         mv -f -- "$diag/$tmp/p.png" "$diag/$base.png"
-        rmdir -- "$diag/$tmp"
+        rm -f -- "$diag/$tmp/$qdp"; rmdir -- "$diag/$tmp"
     done
 }
 
