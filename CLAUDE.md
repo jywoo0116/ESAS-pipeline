@@ -57,8 +57,8 @@ expression, not DS9) restricts it and its basename sans extension labels that
 camera's renamed products (P-fovt-LABEL.pi, P-LABEL.rmf, ...). MOS1 always excludes its failed CCDs by each exposure's DATE-OBS (CCD6
 after 2005-03-09T01:30, CCD3 after 2012-12-11T06:51 UTC; UHB EPIC page);
 `mos1_exclude` only adds to that. MOS2 CCDs and pn quadrants (1-4) are
-user-chosen. Selections are passed identically to spectra and back. MOS spectra write their own -spcorevc corner files;
-pn uses the native default -corevc/-corevcoot files.
+user-chosen. Selections are passed identically to spectra and back. MOS and pn use the native default corner
+files.
 
 An earlier draft is preserved on tag archive/mask-sources-review; it became
 too long, and the aim is a simpler version.

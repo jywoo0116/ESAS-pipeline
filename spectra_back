@@ -4,8 +4,8 @@
 # ESAS_init first; run after mask_sources, whose per-exposure bkgregtdet/bkgregtsky
 # tables remove the point sources (withsrcrem=yes). Cleaned
 # exposures of this one observation only; never merged events.
-# Corners: MOS writes its own corner file (-spcorevc). pn uses the native default corner files
-# (cookbook 5.13.1) because explicit pn cornerfile/ootcornfile names alias in the installed SAS 22.1.
+# Corners: native default corner filenames for MOS and pn (cookbook 5.13.1); explicit pn
+# cornerfile/ootcornfile names alias in the installed SAS 22.1.
 set -euo pipefail
 shopt -s nullglob
 
@@ -34,7 +34,7 @@ usage() {
     printf 'passed identically to the spectra and back tasks, as are the detector selections.\n'
     printf 'Uses every mos1/mos2/pn [SU]NNN-allevc.fits (and pn -allevcoot.fits) in\n'
     printf '$ESAS_ANALYSIS_DIR, with the -bkgregtdet/-bkgregtsky.fits from mask_sources.\n'
-    printf 'Corners: MOS uses its own -spcorevc.fits; pn uses the native default corner files.\n'
+    printf 'Corners: native default corner filenames for MOS and pn.\n'
     printf 'Products stay in analysis/; log, commands.sh and the background diagnostic QDP files\n'
     printf 'with PNG renderings go in $ESAS_DIAG_DIR/spectra_back/.\n'
 }
@@ -217,7 +217,7 @@ for instrument in mos1 mos2 pn; do
                 ccds=$mos2_flags
             fi
             common+=("ccds=$ccds")
-            run mosspectra "eventfile=$event" "cornerfile=$prefix-spcorevc.fits" \
+            run mosspectra "eventfile=$event" \
                 "${mask[@]}" "${common[@]}"
             run mosback "inspecfile=$prefix-fovt.pi" withplotfiles=yes "${common[@]}"
             collect_qdp "$prefix"
