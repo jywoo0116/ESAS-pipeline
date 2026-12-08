@@ -140,14 +140,14 @@ collect_qdp() {
         {
             printf 'mv -f %q %q\nmkdir -- %q\ncd %q\n' "$qdp" "$diag/" "$diag/$tmp" "$diag/$tmp"
             printf 'awk %q %q > %q\n' "$nf" "$diag/$qdp" "$qdp"
-            printf 'printf %q | PGPLOT_TYPE=/null qdp %q >> %q 2>&1\n' \
-                $'cpd p.png/png\nplot\ncpd\nquit\n' "$qdp" "$log"
+            printf 'printf %q | PGPLOT_TYPE=p.png/png qdp %q >> %q 2>&1\n' \
+                $'cpd\nquit\n' "$qdp" "$log"
             printf 'mv -f %q %q\nrm -- %q\ncd ..\nrmdir %q\ncd %q\n' \
                 p.png "$diag/$base.png" "$qdp" "$tmp" "$ESAS_ANALYSIS_DIR"
         } >> "$commands"
         printf 'Rendering %s (nonfinite plot values become NO in a temporary copy)\n' "$diag/$base.png" | tee -a "$log"
         if ! (cd -- "$diag/$tmp" && awk "$nf" "$diag/$qdp" > "$qdp" \
-                && printf 'cpd p.png/png\nplot\ncpd\nquit\n' | PGPLOT_TYPE=/null qdp "$qdp") >> "$log" 2>&1 \
+                && printf 'cpd\nquit\n' | PGPLOT_TYPE=p.png/png qdp "$qdp") >> "$log" 2>&1 \
                 || [[ ! -s $diag/$tmp/p.png ]]; then
             rm -f -- "$diag/$tmp/p.png" "$diag/$tmp/$qdp"; rmdir -- "$diag/$tmp"
             echo "Failed to render $qdp to PNG (see $log)" >&2; exit 1
