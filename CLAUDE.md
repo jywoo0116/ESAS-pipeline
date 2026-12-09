@@ -76,8 +76,7 @@ with the largest EXPOSURE (ftkeypar/pget); crval1/crval2 override, and a
 non-equ coordsys requires them. pn OOT is applied by mosaicmerge. Components and
 mosaic.list and the final science FITS (merged-rate, merged-sigma, and
 merged-adapt when smoothing) go in mosaic_2-7keV; the log, commands, QDP and
-merged-size map go in diagnostics/. Old products are never deleted. Native file names are unverified
-until Codex runs it. No proton, SWCX, fitting or previews.
+merged-size map go in diagnostics/. Old products are never deleted. No proton, SWCX, fitting or previews.
 
 An earlier draft is preserved on tag archive/mask-sources-review; it became
 too long, and the aim is a simpler version.

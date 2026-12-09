@@ -148,7 +148,10 @@ run binadaptmerge "elowlist=$elow" "ehighlist=$ehigh" withpartbkg=yes withspbkg=
     "withmask=${opt[withmask]}" "maskfile=$maskfile" "withbinning=${opt[withbinning]}" \
     "binfactor=${opt[binfactor]}" "withsmoothing=${opt[withsmoothing]}" \
     "smoothcounts=${opt[smoothcounts]}" "maskthresh=${opt[maskthresh]}" "fill=${opt[fill]}"
-[[ -s merged-rate-$tag.fits ]] || { echo "binadaptmerge wrote no merged-rate-$tag.fits (see $log)" >&2; exit 1; }
-products=(merged-size-"$tag"* merged-*-"$tag"*.qdp)
+sci=merged-rate-$tag.fits
+[[ ${opt[withsmoothing]} == yes ]] && sci=merged-adapt-$tag.fits
+[[ -s $sci ]] || { echo "binadaptmerge wrote no $sci (see $log)" >&2; exit 1; }
+products=(merged-*-"$tag"*.qdp)
+[[ -e merged-size-$tag.fits ]] && products+=(merged-size-"$tag".fits)
 (( ${#products[@]} == 0 )) || run mv -f -- "${products[@]}" "$diag/"
 echo "Completed. Science FITS and components in $outdir; log, commands, QDP and size maps in $diag"
