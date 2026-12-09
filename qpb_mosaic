@@ -9,15 +9,15 @@ usage() {
 Usage: qpb_mosaic [ELOW_EV EHIGH_EV] [OBS_DIRECTORY ...] [PARAM=VALUE ...]
   Default energy 2000 7000 eV. No directories: the ESAS_init observation.
   stage=all (default)  rotdet2sky -> mosaicmerge -> binadaptmerge
-  stage=binadaptmerge  final task only, on mosaic-{fovimsky,expimsky,bkgimsky}-L-H.fits
+  stage=binadaptmerge  final task only, on mosaic-{fovim,expim,bkgim}-L-H.fits
                        in mosaicdir=PATH (required; no observation needed)
   mosaicdir=PATH       default: mosaic_2-7keV next to the first observation
 mosaicmerge (8.1): coordsys=equ crval1= crval2= pixelsize=4.163999e-2 alpha=1.7 xdim=2000
   ydim=2000 withcheese=yes cheesemasktype=t
   Default centre: CRVAL1/2 of the input counts image with the largest EXPOSURE. Other
   coordsys needs explicit crval1/crval2.
-binadaptmerge: withmask=yes maskfile=mosaic-cheese<type>.fits (relative to mosaicdir; name
-  unconfirmed) withbinning=no binfactor=2 withsmoothing=no smoothcounts=50 maskthresh=0.02 fill=0
+binadaptmerge: withmask=yes maskfile=mosaic-cheese<type>.fits (relative to mosaicdir)
+  withbinning=no binfactor=2 withsmoothing=no smoothcounts=50 maskthresh=0.02 fill=0
 Yes/no settings: yes or no. QPB subtraction on; SP and SWCX off.
 Each exposure needs, from spectra_back, P-fovimsky/expimsky/bkgimdet-L-H.fits (pn also
   P-fovimootsky-L-H.fits), and with withcheese=yes P-cheese<type>.fits (L-H in eV).
@@ -54,7 +54,7 @@ done
 if [[ ${opt[stage]} == binadaptmerge ]]; then
     [[ -d ${opt[mosaicdir]} ]] || { echo 'stage=binadaptmerge needs an existing mosaicdir=PATH' >&2; exit 1; }
     outdir=$(cd -- "${opt[mosaicdir]}" && pwd -P)
-    for name in fovimsky expimsky bkgimsky; do
+    for name in fovim expim bkgim; do
         [[ -s $outdir/mosaic-$name-$tag.fits ]] || { echo "Missing $outdir/mosaic-$name-$tag.fits" >&2; exit 1; }
     done
 else
