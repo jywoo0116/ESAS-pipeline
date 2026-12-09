@@ -1,0 +1,251 @@
+#!/usr/bin/env bash
+# Spectra (full field, or per-camera region file) and QPB spectra/images for one observation (ESAS cookbook
+# 5.13.1-5.13.2): mosspectra/pnspectra, then mosback/pnback. Source SAS.sh and run
+# ESAS_init first; run after mask_sources, whose per-exposure bkgregtdet/bkgregtsky
+# tables remove the point sources (withsrcrem=yes). Cleaned
+# exposures of this one observation only; never merged events.
+# Corners: native default corner filenames for MOS and pn (cookbook 5.13.1); explicit pn
+# cornerfile/ootcornfile names alias in the installed SAS 22.1.
+set -euo pipefail
+shopt -s nullglob
+
+usage() {
+    printf 'Usage: %s [ELOW_EV EHIGH_EV] [mos1_exclude=LIST] [mos2_exclude=LIST] [pn_exclude_quads=LIST]\n' "${0##*/}"
+    printf '       [mos1_regionfile=PATH] [mos2_regionfile=PATH] [pn_regionfile=PATH]\n'
+    printf 'Examples:\n  spectra_back\n  spectra_back 2000 7000 mos1_exclude=4\n'
+    printf '  spectra_back mos1_regionfile=regmos1.txt mos2_regionfile=regmos2.txt pn_regionfile=regpn.txt\n'
+    printf '  spectra_back mos2_exclude=5 pn_exclude_quads=2\n'
+    printf 'Defaults: energy 2000 7000 eV; mos1_exclude=none; mos2_exclude=none; pn_exclude_quads=none\n'
+    printf 'MOS1 CCDs lost to micrometeoroids are always excluded by DATE-OBS of each MOS1\n'
+    printf 'exposure: CCD6 after 2005-03-09T01:30:00, CCD3 after 2012-12-11T06:51:00 UTC\n'
+    printf '(https://heasarc.gsfc.nasa.gov/docs/xmm/uhb/epic.html). mos1_exclude adds to that\n'
+    printf 'baseline and cannot re-enable those CCDs; none means no additional exclusions.\n'
+    printf 'mos2_exclude and pn_exclude_quads are used as given.\n'
+    printf 'A camera is full field (withregion=no) by default. With CAMERA_regionfile=PATH (relative to\n'
+    printf '$ESAS_ANALYSIS_DIR) its spectra task gets withregion=yes regionfile=PATH. The file is an\n'
+    printf 'ASCII SAS selection expression in DETX/DETY (cookbook 5.13.1), not a DS9 sky region; give\n'
+    printf 'each camera its own, appropriate to your observation. The basename minus its last extension\n'
+    printf '(reg1.txt -> reg1) labels that camera: after spectra and background finish (cookbook\n'
+    printf '5.13.2) P-fovt.pi, P-bkg.pi, P.rmf, P.arf, P-fovimspdet.fits (pn also P-fovtoot.pi,\n'
+    printf 'P-fovtootsub.pi) become P-fovt-reg1.pi etc. (P-reg1.rmf/.arf), and BACKFILE/RESPFILE/\n'
+    printf 'ANCRFILE are updated. Cameras without a regionfile keep the native names.\n'
+    printf 'MOS lists are CCD numbers 1-7; pn lists are QUADRANTS 1-4 (pn tasks cannot select CCDs).\n'
+    printf 'Spectra keep the full spectral range; ELOW/EHIGH set only the image band and are\n'
+    printf 'passed identically to the spectra and back tasks, as are the detector selections.\n'
+    printf 'A failure in one exposure skips only that exposure; the others continue, successes and\n'
+    printf 'failures are listed at the end, and the exit status is nonzero if any failed.\n'
+    printf 'Uses every mos1/mos2/pn [SU]NNN-allevc.fits (and pn -allevcoot.fits) in\n'
+    printf '$ESAS_ANALYSIS_DIR, with the -bkgregtdet/-bkgregtsky.fits from mask_sources.\n'
+    printf 'Corners: native default corner filenames for MOS and pn.\n'
+    printf 'Products stay in analysis/; log, commands.sh and the background diagnostic QDP files\n'
+    printf 'with PNG renderings go in $ESAS_DIAG_DIR/spectra_back/.\n'
+}
+if [[ ${1:-} == --help || ${1:-} == -h ]]; then usage; exit 0; fi
+
+elow=2000 ehigh=7000
+if (( $# >= 2 )) && [[ $1 =~ ^[0-9]+$ && $2 =~ ^[0-9]+$ ]]; then
+    elow=$((10#$1)) ehigh=$((10#$2)); shift 2
+fi
+if (( elow <= 0 || ehigh <= elow )); then echo 'Require 0 < ELOW_EV < EHIGH_EV' >&2; exit 1; fi
+declare -A regionfile=()
+declare -A exclude=([mos1_exclude]=none [mos2_exclude]=none [pn_exclude_quads]=none)
+for arg in "$@"; do
+    case $arg in
+        mos1_exclude=*|mos2_exclude=*|pn_exclude_quads=*) exclude[${arg%%=*}]=${arg#*=} ;;
+        mos1_regionfile=*|mos2_regionfile=*|pn_regionfile=*) regionfile[${arg%%_*}]=${arg#*=} ;;
+        *) usage >&2; exit 1 ;;
+    esac
+done
+
+# LIST N [AUTO] -> native space-separated T/F list for N detectors (T = used).
+# AUTO is a comma-separated list of mandatory exclusions added to LIST.
+flags() {
+    local list=$1 n=$2 auto=${3:-} i out=""
+    if [[ $list != none && ! $list =~ ^[1-9](,[1-9])*$ ]]; then
+        echo "Invalid list '$list': use none or comma-separated numbers 1-$n" >&2; return 1
+    fi
+    for (( i=1; i<=n; i++ )); do
+        if [[ ,$list,$auto, == *",$i,"* ]]; then out+="F "; else out+="T "; fi
+    done
+    if [[ $list != none && $(tr -d '1-'"$n"',' <<< "$list") ]]; then
+        echo "Invalid list '$list': numbers must be 1-$n" >&2; return 1
+    fi
+    [[ $out == *T* ]] || { echo "Invalid list '$list': every detector excluded" >&2; return 1; }
+    echo "${out% }"
+}
+flags "${exclude[mos1_exclude]}" 7 > /dev/null  # validate the user list now
+mos2_flags=$(flags "${exclude[mos2_exclude]}" 7)
+pn_flags=$(flags "${exclude[pn_exclude_quads]}" 4)
+
+pipeline_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+source "$pipeline_dir/utils/pipeline_env.sh"
+cd -- "$ESAS_ANALYSIS_DIR"
+declare -A label=()
+for instrument in "${!regionfile[@]}"; do
+    [[ -s ${regionfile[$instrument]} ]] \
+        || { echo "${instrument}_regionfile '${regionfile[$instrument]}' is missing, unreadable or empty" >&2; exit 1; }
+    base=${regionfile[$instrument]##*/}
+    label[$instrument]=${base%.*}
+    [[ ${label[$instrument]} =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] \
+        || { echo "Cannot use '$base' as a product label: use letters, digits, _, . and -" >&2; exit 1; }
+done
+diag="$ESAS_DIAG_DIR/spectra_back"
+mkdir -p -- "$diag"
+log="$diag/spectra_back.log"
+commands="$diag/commands.sh"
+: > "$log"
+printf '#!/usr/bin/env bash\nset -euo pipefail\ncd %q\n' "$ESAS_ANALYSIS_DIR" > "$commands"
+printf 'Log: %s\n' "$log"
+
+run() {
+    printf '%q ' "$@" >> "$commands"
+    printf '>> %q 2>&1\n' "$log" >> "$commands"
+    printf 'Running %s\n' "$*" | cut -c1-120
+    local start status=0 errors
+    start=$(stat -c %s -- "$log")
+    "$@" >> "$log" 2>&1 || status=$?
+    # SAS wrapper scripts can return 0 after a child task failed: check new output.
+    errors=$(tail -c +$((start + 1)) -- "$log" | grep -E '^\*\* [A-Za-z0-9_.-]+: error \(' || true)
+    if [[ -n $errors ]]; then printf '%s\n' "$errors" >&2; (( status )) || status=1; fi
+    if (( status )); then echo "Failed (status $status): $* (see $log)" >&2; exit "$status"; fi
+}
+
+# Failed MOS1 CCDs for one event file, from its EVENTS DATE-OBS (UHB, EPIC page):
+# CCD6 lost ~2005-03-09T01:30:00 UTC, CCD3 lost ~2012-12-11T06:51:00 UTC.
+mos1_lost() {
+    local file=$1 date
+    ftkeypar "$file[EVENTS]" DATE-OBS > /dev/null \
+        && [[ $(pget ftkeypar exist) == yes ]] && date=$(pget ftkeypar value) \
+        && date=$(tr -d "' " <<< "$date") && [[ -n $date ]] \
+        || { echo "No DATE-OBS in $file[EVENTS]" >&2; return 1; }
+    [[ $date =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2} ]] \
+        && date=$(date -u -d "${date:0:19}Z" +%s) \
+        || { echo "Unparseable DATE-OBS in $file: '$date'" >&2; return 1; }
+    if (( date >= $(date -u -d 2012-12-11T06:51:00Z +%s) )); then echo 3,6
+    elif (( date >= $(date -u -d 2005-03-09T01:30:00Z +%s) )); then echo 6
+    fi
+}
+
+# Move one exposure's background diagnostic QDP files to $diag and render each to a
+# same-basename PNG with native qdp/PGPLOT (as filter_gti_evt). qdp can exit 0 after a
+# plot failure, so each PNG is written to a not-yet-existing name in a fresh temporary
+# directory and checked nonempty before it replaces the final name.
+collect_qdp() {
+    local prefix=$1 qdp base tmp
+    local files=("$prefix"-*.qdp)
+    # Plot from a temporary copy in which nonfinite values (e.g. log of zero) are QDP's NO.
+    local nf='{for(i=1;i<=NF;i++) if(tolower($i) ~ /^[-+]?(nan|inf|infinity)$/) $i="NO"} 1'
+    (( ${#files[@]} )) || echo "Warning: no $prefix-*.qdp from background task" >&2
+    for qdp in "${files[@]}"; do
+        mv -f -- "$qdp" "$diag/"
+        base=${qdp%.qdp}
+        tmp=$(cd -- "$diag" && mktemp -d "$base.XXXXXX")
+        {
+            printf 'mv -f %q %q\nmkdir -- %q\ncd %q\n' "$qdp" "$diag/" "$diag/$tmp" "$diag/$tmp"
+            printf 'awk %q %q > %q\n' "$nf" "$diag/$qdp" "$qdp"
+            printf 'printf %q | PGPLOT_TYPE=p.png/png qdp %q >> %q 2>&1\n' \
+                $'cpd\nquit\n' "$qdp" "$log"
+            printf 'mv -f %q %q\nrm -- %q\ncd ..\nrmdir %q\ncd %q\n' \
+                p.png "$diag/$base.png" "$qdp" "$tmp" "$ESAS_ANALYSIS_DIR"
+        } >> "$commands"
+        printf 'Rendering %s (nonfinite plot values become NO in a temporary copy)\n' "$diag/$base.png" | tee -a "$log"
+        if ! (cd -- "$diag/$tmp" && awk "$nf" "$diag/$qdp" > "$qdp" \
+                && printf 'cpd\nquit\n' | PGPLOT_TYPE=p.png/png qdp "$qdp") >> "$log" 2>&1 \
+                || [[ ! -s $diag/$tmp/p.png ]]; then
+            rm -f -- "$diag/$tmp/p.png" "$diag/$tmp/$qdp"; rmdir -- "$diag/$tmp"
+            echo "Failed to render $qdp to PNG (see $log)" >&2; exit 1
+        fi
+        mv -f -- "$diag/$tmp/p.png" "$diag/$base.png"
+        rm -f -- "$diag/$tmp/$qdp"; rmdir -- "$diag/$tmp"
+    done
+}
+
+# Cookbook 5.13.2 (pp40-41): keep this run's final products under a labelled name, then
+# point BACKFILE/RESPFILE/ANCRFILE in the renamed spectra at the renamed files.
+# pn OOT names are the SAS 22.1 native ones (-fovtoot.pi, -fovtootsub.pi).
+add_suffix() {
+    local prefix=$1 suffix=$2 old new file key val
+    local -A map=()
+    local olds=("$prefix-fovt.pi" "$prefix-bkg.pi" "$prefix.rmf" "$prefix.arf" "$prefix-fovimspdet.fits")
+    [[ $instrument == pn ]] && olds+=("$prefix-fovtoot.pi" "$prefix-fovtootsub.pi")
+    for old in "${olds[@]}"; do
+        new=${old%.*}-$suffix.${old##*.}
+        [[ -f $old ]] || { echo "Missing $old to rename" >&2; exit 1; }
+        [[ ! -e $new ]] || { echo "$new exists; use another region file name" >&2; exit 1; }
+        map[$old]=$new
+    done
+    for old in "${olds[@]}"; do run mv -- "$old" "${map[$old]}"; done
+    for old in "${olds[@]}"; do
+        file=${map[$old]}
+        [[ $file == *.pi ]] || continue
+        for key in BACKFILE RESPFILE ANCRFILE; do
+            ftkeypar "$file[SPECTRUM]" "$key" > /dev/null && [[ $(pget ftkeypar exist) == yes ]] || continue
+            val=$(pget ftkeypar value); val=$(tr -d "' " <<< "$val"); val=${val##*/}
+            if [[ -n $val && -n ${map[$val]:-} ]]; then run fparkey "${map[$val]}" "$file[SPECTRUM]" "$key"; fi
+        done
+    done
+}
+
+# One exposure: spectra -> back -> diagnostics -> optional rename. Called in a subshell
+# (below) with errexit on, so a failure (run() exits) skips only this exposure's remaining steps.
+process() {
+    set -e
+    local prefix=${event%-allevc.fits} needed file common region mask lost ccds
+    needed=("$prefix-bkgregtdet.fits" "$prefix-bkgregtsky.fits")
+    [[ $instrument == pn ]] && needed+=("$prefix-allevcoot.fits")
+    for file in "${needed[@]}"; do
+        [[ -f $file ]] || { echo "Missing $file (run mask_sources first)" >&2; exit 1; }
+    done
+    common=("elow=$elow" "ehigh=$ehigh")
+    if [[ -n ${regionfile[$instrument]:-} ]]; then
+        region=(withregion=yes "regionfile=${regionfile[$instrument]}")
+    else
+        region=(withregion=no)
+    fi
+    mask=("${region[@]}" withsrcrem=yes "masksky=$prefix-bkgregtsky.fits"
+          "maskdet=$prefix-bkgregtdet.fits" keepinterfiles=yes)
+    if [[ $instrument == pn ]]; then
+        common+=("quads=$pn_flags")
+        run pnspectra "eventfile=$event" "ootevtfile=$prefix-allevcoot.fits" \
+            "${mask[@]}" "${common[@]}"
+        run pnback "inspecfile=$prefix-fovt.pi" "inspecoot=$prefix-fovtoot.pi" withplotfiles=yes "${common[@]}"
+        collect_qdp "$prefix"
+        [[ -z ${label[pn]:-} ]] || add_suffix "$prefix" "${label[pn]}"
+    else
+        if [[ $instrument == mos1 ]]; then
+            lost=$(mos1_lost "$event")
+            ccds=$(flags "${exclude[mos1_exclude]}" 7 "$lost")
+        else
+            ccds=$mos2_flags
+        fi
+        common+=("ccds=$ccds")
+        run mosspectra "eventfile=$event" \
+            "${mask[@]}" "${common[@]}"
+        run mosback "inspecfile=$prefix-fovt.pi" withplotfiles=yes "${common[@]}"
+        collect_qdp "$prefix"
+        [[ -z ${label[$instrument]:-} ]] || add_suffix "$prefix" "${label[$instrument]}"
+    fi
+}
+
+# errexit is switched off around the subshell (in an if/|| context it would be ignored
+# inside) and re-enabled by process itself. commands.sh gets the same wrapper, so a
+# replay also continues past a failed exposure.
+found=0 ok=() failed=()
+for instrument in mos1 mos2 pn; do
+    for event in "$instrument"[SU][0-9][0-9][0-9]-allevc.fits; do
+        found=1
+        printf 'set +e\n(\nset -e\n' >> "$commands"
+        set +e
+        ( process )
+        status=$?
+        set -e
+        printf ')\nset -e\n' >> "$commands"
+        if (( status )); then failed+=("${event%-allevc.fits}"); else ok+=("${event%-allevc.fits}"); fi
+    done
+done
+(( found )) || { echo "No cleaned events in $ESAS_ANALYSIS_DIR" >&2; exit 1; }
+printf 'Succeeded (%d): %s\n' "${#ok[@]}" "${ok[*]:-none}"
+printf 'Failed (%d): %s\n' "${#failed[@]}" "${failed[*]:-none}"
+if (( ${#failed[@]} )); then echo "See $log" >&2; exit 1; fi
+printf 'Completed. Products in %s; log, commands and QDP/PNG diagnostics in %s\n' "$ESAS_ANALYSIS_DIR" "$diag"
+printf '%s\n' 'Inspect the spectra, QPB spectra/images and native background QDP/PNG diagnostics for flares, anomalous CCDs and background mismatch; then continue the ESAS chain (rotdet2sky, mosaicmerge, binadaptmerge).'
