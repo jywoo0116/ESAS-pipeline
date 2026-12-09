@@ -71,8 +71,10 @@ bkgimdet, mosaicmerge types 1/2/3/6, binadaptmerge with QPB on and SP/SWCX
 off. Cookbook defaults: withcheese=yes, final withmask=yes with
 mosaic-cheese<type>.fits in the output dir; cheese masks only multiply, so they
 cannot restore CCDs spectra_back zeroed. pn needs its band OOT image
-(fovimootsky; mosaicmerge applies it). `stage=binadaptmerge mosaicdir=PATH`
-reruns only the final task on existing components. Output is the mask_sources
+(fovimootsky; mosaicmerge applies it). `stage=all` (default) runs rotdet2sky -> mosaicmerge -> binadaptmerge, downstream
+always rerunning; only `stage=binadaptmerge mosaicdir=PATH` reruns the final task
+alone on existing components (binning/smoothing/mask changes). coordsys is the
+string equ/gal/ecl; no numeric mapping is verified. Output is the mask_sources
 mosaic dir; qpb_mosaic-named log/commands, merged-*-ELO-EHI FITS/QDP (documented
 names only) and a PNG (footprint masked after sigma=2 smoothing) go in
 diagnostics/. Native names and mask/exposure behaviour are unverified until

@@ -11,12 +11,16 @@ usage() {
     printf 'Examples:\n  qpb_mosaic 2000 7000 /path/obs1 /path/obs2 /path/obs3\n'
     printf '  qpb_mosaic 2000 7000 stage=binadaptmerge mosaicdir=/path/mosaic_2-7keV withsmoothing=yes\n'
     printf 'Defaults: energy 2000 7000 eV (elowlist/ehighlist; elow/ehigh of mosaicmerge)\n'
-    printf 'stage=all|binadaptmerge (all): binadaptmerge reruns only the final task on the existing\n'
-    printf '  merged components in mosaicdir (no rotdet2sky/mosaicmerge, no observation products, no\n'
-    printf '  ESAS_init); change binning, smoothing or masking there. mosaicdir=PATH (default:\n'
-    printf '  PARENT/mosaic_2-7keV, PARENT = parent of the first observation, or of the ESAS_init one).\n'
+    printf 'stage=all|binadaptmerge (default all). all runs rotdet2sky -> mosaicmerge -> binadaptmerge, each\n'
+    printf '  downstream task always rerunning after its upstream. binadaptmerge reruns only the final task\n'
+    printf '  on the existing merged components in mosaicdir (no observation products, no ESAS_init).\n'
+    printf '  Changed QPB/template: use all (reprojection). Changed inputs, grid, masks or alpha: use all\n'
+    printf '  (remosaicking). Changed binning/smoothing/final mask only: use binadaptmerge. There are no\n'
+    printf '  standalone rotdet2sky or mosaicmerge modes. mosaicdir=PATH (default PARENT/mosaic_2-7keV,\n'
+    printf '  PARENT = parent of the first observation, or of the ESAS_init one).\n'
     printf 'mosaicmerge (cookbook 8.1): coordsys=equ (native string: equ, gal or ecl; the cookbook PDF\n'
-    printf '  "coordsys=2" is a number, not used) crval1/crval2=centre of the input sky images in\n'
+    printf '  "coordsys=2" is a number, not used: native par and library messages disagree on any numeric\n'
+    printf '  mapping, accepted strings to be verified natively) crval1/crval2=centre of the input sky images in\n'
     printf '  coordsys, degrees; pixelsize=4.163999e-2 (arcmin per cookbook/par, ~2.5 arcsec; the\n'
     printf '  SAS HTML units differ: verify natively) alpha=1.7 xdim=2000 ydim=2000 (native, 1-10000)\n'
     printf '  withcheese=yes cheesemasktype=t cheesemosaictype=(= cheesemasktype; type 6 mask mosaic)\n'
@@ -68,7 +72,7 @@ case ${opt[coordsys]} in equ|gal|ecl) ;; *) echo 'coordsys must be equ, gal or e
 [[ -n ${opt[cheesemosaictype]} ]] || opt[cheesemosaictype]=${opt[cheesemasktype]}
 [[ ${opt[cheesemosaictype]} == "${opt[cheesemasktype]}" ]] \
     || { echo 'cheesemosaictype must equal cheesemasktype' >&2; exit 1; }
-if [[ -z ${opt[mosaicdir]} ]] && (( ${#observations[@]} == 0 )); then
+if (( ${#observations[@]} == 0 )) && [[ -z ${opt[mosaicdir]} || ${opt[stage]} == all ]]; then
     source "$pipeline_dir/utils/pipeline_env.sh"
     observations=("$(cd -- "$ESAS_ANALYSIS_DIR/.." && pwd -P)")
 fi
