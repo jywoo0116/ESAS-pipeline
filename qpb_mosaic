@@ -21,8 +21,9 @@ binadaptmerge: withmask=yes maskfile=mosaic-cheese<type>.fits (relative to mosai
 Yes/no settings: yes or no. QPB subtraction on; SP and SWCX off.
 Each exposure needs, from spectra_back, P-fovimsky/expimsky/bkgimdet-L-H.fits (pn also
   P-fovimootsky-L-H.fits), and with withcheese=yes P-cheese<type>.fits (L-H in eV).
-Output: component FITS and mosaic.list in mosaicdir; merged-* FITS/QDP, log and commands in
-  mosaicdir/diagnostics.
+Output in mosaicdir: component FITS, mosaic.list and final science FITS (merged-rate, merged-sigma;
+  merged-adapt with withsmoothing=yes). In mosaicdir/diagnostics: log, commands, merged-*.qdp,
+  merged-size.
 END
 }
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then usage; exit 0; fi
@@ -147,7 +148,7 @@ run binadaptmerge "elowlist=$elow" "ehighlist=$ehigh" withpartbkg=yes withspbkg=
     "withmask=${opt[withmask]}" "maskfile=$maskfile" "withbinning=${opt[withbinning]}" \
     "binfactor=${opt[binfactor]}" "withsmoothing=${opt[withsmoothing]}" \
     "smoothcounts=${opt[smoothcounts]}" "maskthresh=${opt[maskthresh]}" "fill=${opt[fill]}"
-products=(merged-*-"$tag"*)
-(( ${#products[@]} )) || { echo "binadaptmerge wrote no merged-*-$tag* files (see $log)" >&2; exit 1; }
-run mv -f -- "${products[@]}" "$diag/"
-echo "Completed. Components in $outdir; final products, log and commands in $diag"
+[[ -s merged-rate-$tag.fits ]] || { echo "binadaptmerge wrote no merged-rate-$tag.fits (see $log)" >&2; exit 1; }
+products=(merged-size-"$tag"* merged-*-"$tag"*.qdp)
+(( ${#products[@]} == 0 )) || run mv -f -- "${products[@]}" "$diag/"
+echo "Completed. Science FITS and components in $outdir; log, commands, QDP and size maps in $diag"
