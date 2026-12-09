@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Preview of the QPB-subtracted, exposure-corrected mosaic.
 
-Usage: qpb_mosaic_preview.py MOSAIC.fits OUTPUT.png [--label TEXT]
-Gaussian smoothing with sigma = 2 pixels (non-finite pixels excluded from the
-smoothing, then masked in the display). Negative values are kept.
+Usage: qpb_mosaic_preview.py MOSAIC.fits OUTPUT.png --exposure EXP.fits
+       [--mask MASK.fits] [--binfactor N] [--label TEXT]
+Gaussian smoothing with sigma = 2 pixels. The footprint is the finite pixels
+with exposure > 0 (and mask > 0), block-reduced by --binfactor to the image
+geometry; pixels outside it are left out of the smoothing and masked after it.
+Zero or negative rate values inside the footprint are real and kept.
 """
 import argparse
 
@@ -20,12 +23,29 @@ SIGMA = 2.  # Gaussian sigma in pixels
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("mosaic")
 parser.add_argument("output")
+parser.add_argument("--exposure", required=True)
+parser.add_argument("--mask")
+parser.add_argument("--binfactor", type=int, default=1)
 parser.add_argument("--label", default="")
 args = parser.parse_args()
 
+
+def footprint(path, shape):
+    valid = np.nan_to_num(np.asarray(fits.getdata(path), dtype=float)) > 0
+    n = args.binfactor
+    if n > 1:  # a binned pixel is valid if any of its input pixels is
+        pad = [(0, -s % n) for s in valid.shape]
+        valid = np.pad(valid, pad).reshape(
+            (valid.shape[0] + pad[0][1]) // n, n, (valid.shape[1] + pad[1][1]) // n, n).any(axis=(1, 3))
+    if valid.shape != shape:
+        raise SystemExit("%s has shape %s after binning, image is %s" % (path, valid.shape, shape))
+    return valid
+
 data, header = fits.getdata(args.mosaic, header=True)
 data = np.asarray(data, dtype=float)
-good = np.isfinite(data)
+good = np.isfinite(data) & footprint(args.exposure, data.shape)
+if args.mask:
+    good &= footprint(args.mask, data.shape)
 weight = gaussian_filter(good.astype(float), sigma=SIGMA, mode="constant", cval=0.)
 smoothed = gaussian_filter(np.where(good, data, 0.), sigma=SIGMA, mode="constant", cval=0.)
 smoothed = np.divide(smoothed, weight, out=np.full(data.shape, np.nan), where=weight > 0)
