@@ -16,6 +16,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from astropy.io import fits
 from astropy.wcs import WCS
+from astropy.wcs.utils import proj_plane_pixel_scales
 from scipy.ndimage import gaussian_filter
 
 SIGMA = 2.  # Gaussian sigma in pixels
@@ -30,8 +31,9 @@ parser.add_argument("--label", default="")
 args = parser.parse_args()
 
 
-def footprint(path, shape):
-    valid = np.nan_to_num(np.asarray(fits.getdata(path), dtype=float)) > 0
+def footprint(path, shape, wcs):
+    data, header = fits.getdata(path, header=True)
+    valid = np.nan_to_num(np.asarray(data, dtype=float)) > 0
     n = args.binfactor
     if n > 1:  # a binned pixel is valid if any of its input pixels is
         pad = [(0, -s % n) for s in valid.shape]
@@ -39,13 +41,24 @@ def footprint(path, shape):
             (valid.shape[0] + pad[0][1]) // n, n, (valid.shape[1] + pad[1][1]) // n, n).any(axis=(1, 3))
     if valid.shape != shape:
         raise SystemExit("%s has shape %s after binning, image is %s" % (path, valid.shape, shape))
+    # Image centre pixel vs the same block of input pixels: must agree within one image pixel.
+    i, j = (shape[1] - 1) / 2, (shape[0] - 1) / 2
+    ra, dec = wcs.all_pix2world(i, j, 0)
+    own = WCS(header).celestial
+    ra2, dec2 = own.all_pix2world(n * i + (n - 1) / 2, n * j + (n - 1) / 2, 0)
+    offset = np.hypot((ra - ra2) * np.cos(np.radians(dec)), dec - dec2)
+    if offset > proj_plane_pixel_scales(wcs).max():
+        raise SystemExit("%s WCS does not match the image (centre offset %g deg)" % (path, offset))
     return valid
 
 data, header = fits.getdata(args.mosaic, header=True)
 data = np.asarray(data, dtype=float)
-good = np.isfinite(data) & footprint(args.exposure, data.shape)
+if args.binfactor < 1:
+    raise SystemExit("--binfactor must be >= 1")
+image_wcs = WCS(header).celestial
+good = np.isfinite(data) & footprint(args.exposure, data.shape, image_wcs)
 if args.mask:
-    good &= footprint(args.mask, data.shape)
+    good &= footprint(args.mask, data.shape, image_wcs)
 weight = gaussian_filter(good.astype(float), sigma=SIGMA, mode="constant", cval=0.)
 smoothed = gaussian_filter(np.where(good, data, 0.), sigma=SIGMA, mode="constant", cval=0.)
 smoothed = np.divide(smoothed, weight, out=np.full(data.shape, np.nan), where=weight > 0)
@@ -53,7 +66,7 @@ smoothed = np.ma.masked_where(~good | ~np.isfinite(smoothed), smoothed)  # mask 
 vmin, vmax = np.percentile(smoothed.compressed(), (1, 99.5)) if smoothed.count() else (0., 1.)
 
 fig = plt.figure(figsize=(7, 6), constrained_layout=True)
-ax = fig.add_subplot(1, 1, 1, projection=WCS(header).celestial)
+ax = fig.add_subplot(1, 1, 1, projection=image_wcs)
 cmap = plt.get_cmap("inferno").copy()
 cmap.set_bad("black")
 im = ax.imshow(smoothed, origin="lower", cmap=cmap, vmin=vmin, vmax=vmax, interpolation="nearest")

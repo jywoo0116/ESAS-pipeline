@@ -12,18 +12,23 @@ usage() {
     printf '  qpb_mosaic 2000 7000 stage=binadaptmerge mosaicdir=/path/mosaic_2-7keV withsmoothing=yes\n'
     printf 'Defaults: energy 2000 7000 eV (elowlist/ehighlist; elow/ehigh of mosaicmerge)\n'
     printf 'stage=all|binadaptmerge (all): binadaptmerge reruns only the final task on the existing\n'
-    printf '  merged components in mosaicdir (no rotdet2sky/mosaicmerge, no observation products, no\n'
-    printf '  ESAS_init); change binning, smoothing or masking there. mosaicdir=PATH (default:\n'
-    printf '  PARENT/mosaic_2-7keV, PARENT = parent of the first observation, or of the ESAS_init one).\n'
+    printf '  mosaic-{fovimsky,expimsky,bkgimsky}-L-H.fits in mosaicdir (no rotdet2sky/mosaicmerge, no\n'
+    printf '  observation products, no ESAS_init when mosaicdir is given); change binning, smoothing or\n'
+    printf '  masking there. mosaicdir=PATH (default: PARENT/mosaic_2-7keV, PARENT = parent of the first\n'
+    printf '  observation, or of the ESAS_init one). stage=all always uses the ESAS_init observation when\n'
+    printf '  no directory is given.\n'
+    printf 'Yes/no settings (withcheese withmask withbinning withsmoothing) accept yes, no, true, false.\n'
     printf 'mosaicmerge (cookbook 8.1): coordsys=equ (native string: equ, gal or ecl; the cookbook PDF\n'
     printf '  "coordsys=2" is a number, not used) crval1/crval2=centre of the input sky images in\n'
     printf '  coordsys, degrees; pixelsize=4.163999e-2 (arcmin per cookbook/par, ~2.5 arcsec; the\n'
     printf '  SAS HTML units differ: verify natively) alpha=1.7 xdim=2000 ydim=2000 (native, 1-10000)\n'
     printf '  withcheese=yes cheesemasktype=t cheesemosaictype=(= cheesemasktype; type 6 mask mosaic)\n'
     printf 'binadaptmerge (8.1; its own withmask): withmask=yes maskfile=mosaic-cheese<type>.fits\n'
-    printf '  (relative paths are relative to mosaicdir) withbinning=no binfactor=2 withsmoothing=no\n'
+    printf '  (assumed name, unconfirmed natively: give maskfile= if mosaicmerge names it differently;\n'
+    printf '  relative paths are relative to mosaicdir) withbinning=no binfactor=2 withsmoothing=no\n'
     printf '  smoothcounts=50 maskthresh=0.02 fill=0 (native binfactor/smoothcounts/maskthresh/fill)\n'
     printf 'withmask=yes needs an existing maskfile (the default one is made by withcheese=yes).\n'
+    printf 'withcheese=yes needs every exposure'"'"'s P-cheese<type>.fits (from mask_sources) in analysis.\n'
     printf 'Masks: cheese masks multiply the maps and cannot restore coverage that spectra_back already\n'
     printf '  zeroed (excluded CCDs/quadrants/regions). Whether exposure and QPB images carry the\n'
     printf '  point-source holes of the counts is not assumed: the cheese masks are applied to all.\n'
@@ -32,12 +37,12 @@ usage() {
     printf '  band -fovimootsky image. Other native parameters, types and file names are managed.\n'
     printf 'Output: native binadaptmerge QPB-subtracted, exposure-corrected rate image (SAS scales the\n'
     printf '  mosaicmerge exposure to the medium filter; units as in the product header). Negative\n'
-    printf '  pixels are kept, not clipped. Rerunning replaces earlier binadaptmerge products.\n'
+    printf '  pixels are kept, not clipped. Earlier products are kept until a rerun replaces them.\n'
     printf 'Without directories uses the observation selected by ESAS_init. Every mos1/mos2/pn [SU]NNN\n'
     printf '  -allevc.fits in OBS_DIRECTORY/analysis needs -fovimsky-L-H, -expimsky-L-H, -bkgimdet-L-H\n'
     printf '  (and for pn -fovimootsky-L-H) FITS from spectra_back (L-H = eV).\n'
     printf 'Files: mosaicdir has mosaic.list and component FITS; diagnostics/ has qpb_mosaic.log,\n'
-    printf '  qpb_mosaic_commands.sh, the merged-{rate,sigma,adapt,size}[imsky|simimsky]-L-H FITS and\n'
+    printf '  qpb_mosaic_commands.sh, the merged-{rate,sigma|adapt,size}-L-H FITS and\n'
     printf '  QDP files, and a PNG preview (Gaussian sigma = 2 pixels; footprint/mask applied after).\n'
 }
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then usage; exit 0; fi
@@ -62,13 +67,21 @@ for arg in "$@"; do
         observations+=("$(cd -- "$arg" && pwd -P)")
     fi
 done
-isyes() { [[ $1 =~ ^(yes|true)$ ]]; }
+isyes() { [[ $1 == yes ]]; }
+for key in withcheese withmask withbinning withsmoothing; do
+    case ${opt[$key]} in
+        yes|true) opt[$key]=yes ;;
+        no|false) opt[$key]=no ;;
+        *) echo "$key must be yes, no, true or false" >&2; exit 1 ;;
+    esac
+done
+[[ ${opt[binfactor]} =~ ^[1-9][0-9]*$ ]] || { echo 'binfactor must be a positive integer' >&2; exit 1; }
 case ${opt[stage]} in all|binadaptmerge) ;; *) echo 'stage must be all or binadaptmerge' >&2; exit 1 ;; esac
 case ${opt[coordsys]} in equ|gal|ecl) ;; *) echo 'coordsys must be equ, gal or ecl' >&2; exit 1 ;; esac
 [[ -n ${opt[cheesemosaictype]} ]] || opt[cheesemosaictype]=${opt[cheesemasktype]}
 [[ ${opt[cheesemosaictype]} == "${opt[cheesemasktype]}" ]] \
     || { echo 'cheesemosaictype must equal cheesemasktype' >&2; exit 1; }
-if [[ -z ${opt[mosaicdir]} ]] && (( ${#observations[@]} == 0 )); then
+if (( ${#observations[@]} == 0 )) && [[ ${opt[stage]} == all || -z ${opt[mosaicdir]} ]]; then
     source "$pipeline_dir/utils/pipeline_env.sh"
     observations=("$(cd -- "$ESAS_ANALYSIS_DIR/.." && pwd -P)")
 fi
@@ -110,15 +123,18 @@ if [[ ${opt[stage]} == all ]]; then
             prefix=${event%-allevc.fits}
             needed=("$prefix-fovimsky-$tag.fits" "$prefix-expimsky-$tag.fits" "$prefix-bkgimdet-$tag.fits")
             [[ $prefix == "$observation"/analysis/pn* ]] && needed+=("$prefix-fovimootsky-$tag.fits")
+            isyes "${opt[withcheese]}" && needed+=("$prefix-cheese${opt[cheesemasktype]}.fits")
             for file in "${needed[@]}"; do
-                [[ -s $file ]] || { echo "Missing $file (run spectra_back for this band)" >&2; exit 1; }
+                [[ -s $file ]] || { echo "Missing $file (spectra_back for this band, or mask_sources for the cheese mask)" >&2; exit 1; }
             done
             prefixes+=("$prefix") counts+=("$prefix-fovimsky-$tag.fits")
         done
     done
 else
-    components=("$outdir"/mosaic-*-"$tag".fits)
-    (( ${#components[@]} )) || { echo "No mosaic-*-$tag.fits components in $outdir (run stage=all first)" >&2; exit 1; }
+    for name in fovimsky expimsky bkgimsky; do
+        [[ -s $outdir/mosaic-$name-$tag.fits ]] \
+            || { echo "Missing $outdir/mosaic-$name-$tag.fits (run stage=all first)" >&2; exit 1; }
+    done
 fi
 
 mkdir -p -- "$diag"
@@ -184,29 +200,30 @@ else
     run cd "$outdir"
 fi
 
-# binadaptmerge writes several files; only the documented names (cookbook A.2 and its filename
-# concordance) are handled. Earlier products are removed first so none is mistaken for new.
-products=()
-for name in rate sigma adapt size rateimsky simimsky adaptimsky; do products+=("merged-$name-$tag.fits"); done
-stale=("${products[@]}" merged-*-"$tag"*.qdp)
-for file in "${stale[@]}"; do stale+=("diagnostics/$file" "diagnostics/${file%.*}.png"); done
-run rm -f -- "${stale[@]}"
+# Freshness marker: only outputs newer than it count as products of this run; earlier
+# products are never deleted (binadaptmerge overwrites its own outputs).
+marker=$(mktemp -- "$outdir/.qpb_mosaic_marker.XXXXXX")
+trap 'rm -f -- "$marker"' EXIT
 maskarg=none
 isyes "${opt[withmask]}" && maskarg=${opt[maskfile]}
 run binadaptmerge "elowlist=$elow" "ehighlist=$ehigh" withpartbkg=yes withspbkg=no withswcxbkg=no \
     "withmask=${opt[withmask]}" "maskfile=$maskarg" "withbinning=${opt[withbinning]}" \
     "binfactor=${opt[binfactor]}" "withsmoothing=${opt[withsmoothing]}" \
     "smoothcounts=${opt[smoothcounts]}" "maskthresh=${opt[maskthresh]}" "fill=${opt[fill]}"
-if isyes "${opt[withsmoothing]}"; then candidates=(adapt adaptimsky); else candidates=(rate rateimsky); fi
-final=
-for name in "${candidates[@]}"; do [[ -s merged-$name-$tag.fits ]] && final=merged-$name-$tag.fits; done
-[[ -n $final ]] || { echo "No documented binadaptmerge image (merged-{${candidates[0]},${candidates[1]}}-$tag.fits) in $outdir; pin the native name (see $log)" >&2; exit 1; }
+# binadaptmerge outputs (cookbook A.2 names): adapt/size with smoothing, else rate/sigma.
+if isyes "${opt[withsmoothing]}"; then names=(adapt size); else names=(rate sigma); fi
+final=merged-${names[0]}-$tag.fits
+[[ $final -nt $marker ]] || { echo "binadaptmerge did not write a new $outdir/$final; pin the native name (see $log)" >&2; exit 1; }
 moved=()
-for file in "${products[@]}" merged-*-"$tag"*.qdp; do [[ -e $file ]] && moved+=("$file"); done
+for file in "${names[@]/#/merged-}"; do
+    file=$file-$tag.fits
+    [[ $file -nt $marker ]] && moved+=("$file")
+done
+for file in merged-*-"$tag"*.qdp; do [[ $file -nt $marker ]] && moved+=("$file"); done
 run mv -f -- "${moved[@]}" diagnostics/
 
 # Preview footprint: exposure mosaic (and mask) at the final image's binning.
-preview=(--exposure "$outdir/mosaic-exp-$tag.fits")
+preview=(--exposure "$outdir/mosaic-expimsky-$tag.fits")
 isyes "${opt[withmask]}" && preview+=(--mask "${opt[maskfile]}")
 isyes "${opt[withbinning]}" && preview+=(--binfactor "${opt[binfactor]}")
 run python "$pipeline_dir/utils/qpb_mosaic_preview.py" "diagnostics/$final" "diagnostics/${final%.fits}.png" \
