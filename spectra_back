@@ -248,4 +248,4 @@ printf 'Succeeded (%d): %s\n' "${#ok[@]}" "${ok[*]:-none}"
 printf 'Failed (%d): %s\n' "${#failed[@]}" "${failed[*]:-none}"
 if (( ${#failed[@]} )); then echo "See $log" >&2; exit 1; fi
 printf 'Completed. Products in %s; log, commands and QDP/PNG diagnostics in %s\n' "$ESAS_ANALYSIS_DIR" "$diag"
-printf '%s\n' 'Inspect the spectra, QPB spectra/images and native background QDP/PNG diagnostics for flares, anomalous CCDs and background mismatch; then continue the ESAS chain (rotdet2sky, mosaicmerge, binadaptmerge).'
+printf '%s\n' 'Inspect the spectra, QPB spectra/images and native background QDP/PNG diagnostics for flares, anomalous CCDs and background mismatch; then run qpb_mosaic (rotdet2sky, mosaicmerge, binadaptmerge) for the preliminary QPB-subtracted mosaic.'

@@ -62,6 +62,19 @@ files. Each exposure runs spectra, back, diagnostics and renaming in its own
 subshell; a failure skips only that exposure, failures are listed at the end
 and the exit status is nonzero.
 
+## Next: qpb_mosaic
+
+`qpb_mosaic [ELOW_EV EHIGH_EV] [OBS_DIRECTORY ...] [PARAM=VALUE ...]` makes a
+preliminary QPB-subtracted, exposure-corrected mosaic from existing
+spectra_back products (cookbook 7.1, 8.1): rotdet2sky of each exposure's
+bkgimdet, mosaicmerge types 1/2/3 (6 only with withcheese=yes), binadaptmerge
+with QPB on and SP/SWCX off. Cheese coverage masks are off by default so they
+do not reintroduce spectra_back's CCD exclusions. No proton, SWCX or fitting.
+Output goes in the mask_sources mosaic directory (qpb_mosaic-named log, commands,
+final FITS and PNG in diagnostics/). The final FITS is the single new
+binadaptmerge product; its native name and the SAS input names are to be
+confirmed by native runs. Python in utils/qpb_mosaic_*.py.
+
 An earlier draft is preserved on tag archive/mask-sources-review; it became
 too long, and the aim is a simpler version.
 

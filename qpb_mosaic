@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# Preliminary QPB-subtracted, exposure-corrected mosaic from existing mos/pnspectra and
+# mos/pnback products (ESAS cookbook 7.1, 8.1): rotdet2sky (QPB image detector->sky),
+# mosaicmerge (counts, exposure, QPB; optionally cheese), binadaptmerge. No proton,
+# SWCX, fitting or event merging. Source SAS.sh first.
+set -euo pipefail
+shopt -s nullglob
+
+usage() {
+    printf 'Usage: %s [ELOW_EV EHIGH_EV] [OBS_DIRECTORY ...] [PARAM=VALUE ...]\n' "${0##*/}"
+    printf 'Examples:\n  qpb_mosaic\n  qpb_mosaic 2000 7000 /path/obs1 /path/obs2 pixelsize=0.08\n'
+    printf '  qpb_mosaic /path/obs1 /path/obs2 withbinning=yes withsmoothing=yes\n'
+    printf 'Defaults: energy 2000 7000 eV (elowlist/ehighlist; elow/ehigh of mosaicmerge)\n'
+    printf 'mosaicmerge (cookbook 8.1): coordsys=equ (native string: equ, gal or ecl; the cookbook PDF\n'
+    printf '  example "coordsys=2" is a number, not used here) crval1/crval2=centre of the input sky\n'
+    printf '  images in coordsys (degrees), pixelsize=4.163999e-2 (arcmin, ~2.5 arcsec) alpha=1.7\n'
+    printf '  xdim=2000 ydim=2000 (native; 1-10000) withcheese=no cheesemasktype=t\n'
+    printf 'binadaptmerge (8.1): withmask=no maskfile=none (a mask FITS; yes needs maskfile)\n'
+    printf '  withbinning=no binfactor=2 withsmoothing=no smoothcounts=50 maskthresh=0.02 fill=0\n'
+    printf '  (native binfactor/smoothcounts/maskthresh/fill; binning and smoothing off as in 8.1)\n'
+    printf 'withcheese=yes adds the cheese masks (type 6) to mosaicmerge; binadaptmerge withmask is separate.\n'
+    printf 'Cheese coverage masks from mask_sources include CCDs that spectra_back excluded, so they\n'
+    printf 'are off by default: counts, exposure and QPB images already carry the spectra_back\n'
+    printf 'CCD/quadrant/region selections and point-source removal.\n'
+    printf 'Fixed: QPB subtraction on (withpartbkg=yes); SP and SWCX off (withspbkg=no withswcxbkg=no).\n'
+    printf 'Other native task parameters, component types and file names are managed by the pipeline.\n'
+    printf 'Output is the native binadaptmerge rate image: QPB-subtracted, exposure-corrected, counts/s per\n'
+    printf 'pixel, with MOS and pn combined by SAS native instrument normalisation (see the SAS\n'
+    printf 'binadaptmerge/mosaicmerge documentation); negative pixels are kept, not clipped.\n'
+    printf 'With no directories, uses the observation selected by ESAS_init. Every\n'
+    printf 'mos1/mos2/pn [SU]NNN-allevc.fits in each OBS_DIRECTORY/analysis is used and needs its\n'
+    printf 'spectra_back images -fovimsky-L-H.fits, -expimsky-L-H.fits, -bkgimdet-L-H.fits (L-H = eV).\n'
+    printf 'Output: PARENT/mosaic_2-7keV (band derived from the energies): mosaic.list, rotated and\n'
+    printf 'native mosaic FITS; diagnostics/ gets qpb_mosaic.log, qpb_mosaic_commands.sh, the final\n'
+    printf 'FITS and its PNG preview (Gaussian sigma = 2 pixels, mask applied after smoothing).\n'
+}
+if [[ ${1:-} == --help || ${1:-} == -h ]]; then usage; exit 0; fi
+
+elow=2000 ehigh=7000
+number='^[0-9]+$'
+if (( $# >= 2 )) && [[ $1 =~ $number && $2 =~ $number && ! -d $1 && ! -d $2 ]]; then
+    elow=$((10#$1)) ehigh=$((10#$2)); shift 2
+fi
+if (( elow <= 0 || ehigh <= elow )); then echo 'Require 0 < ELOW_EV < EHIGH_EV' >&2; exit 1; fi
+pipeline_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+declare -A opt=([coordsys]=equ [crval1]= [crval2]= [pixelsize]=4.163999e-2 [alpha]=1.7
+    [xdim]=2000 [ydim]=2000 [withcheese]=no [cheesemasktype]=t [withmask]=no [maskfile]=none
+    [withbinning]=no [binfactor]=2 [withsmoothing]=no [smoothcounts]=50 [maskthresh]=0.02 [fill]=0)
+observations=()
+for arg in "$@"; do
+    if [[ $arg == *=* ]]; then
+        [[ -n ${opt[${arg%%=*}]+x} ]] || { echo "Unknown or managed setting '${arg%%=*}'; see --help." >&2; exit 1; }
+        opt[${arg%%=*}]=${arg#*=}
+    else
+        observations+=("$(cd -- "$arg" && pwd -P)")
+    fi
+done
+case ${opt[coordsys]} in equ|gal|ecl) ;; *) echo 'coordsys must be equ, gal or ecl' >&2; exit 1 ;; esac
+if [[ ${opt[withmask]} =~ ^(yes|true)$ && ! -f ${opt[maskfile]} ]]; then
+    echo "withmask=yes needs an existing maskfile (full path or relative to here)" >&2; exit 1
+fi
+[[ ${opt[maskfile]} == none ]] || opt[maskfile]=$(realpath -- "${opt[maskfile]}")
+if (( ${#observations[@]} == 0 )); then
+    source "$pipeline_dir/utils/pipeline_env.sh"
+    observations=("$(cd -- "$ESAS_ANALYSIS_DIR/.." && pwd -P)")
+fi
+
+# Prerequisites for every exposure of every observation, and duplicate OBS_IDs, before any work.
+tag=$elow-$ehigh
+prefixes=() counts=()
+declare -A seen=()
+for observation in "${observations[@]}"; do
+    events=("$observation"/analysis/{mos1,mos2,pn}[SU][0-9][0-9][0-9]-allevc.fits)
+    (( ${#events[@]} )) || { echo "No cleaned events in $observation/analysis" >&2; exit 1; }
+    ftkeypar "${events[0]}[EVENTS]" OBS_ID > /dev/null && [[ $(pget ftkeypar exist) == yes ]] \
+        && id=$(pget ftkeypar value) || { echo "No OBS_ID in ${events[0]}" >&2; exit 1; }
+    [[ -z ${seen[$id]:-} ]] || { echo "OBS_ID $id appears twice: $observation" >&2; exit 1; }
+    seen[$id]=1
+    for event in "${events[@]}"; do
+        prefix=${event%-allevc.fits}
+        for file in "$prefix-fovimsky-$tag.fits" "$prefix-expimsky-$tag.fits" "$prefix-bkgimdet-$tag.fits"; do
+            [[ -s $file ]] || { echo "Missing $file (run spectra_back for this band)" >&2; exit 1; }
+        done
+        prefixes+=("$prefix") counts+=("$prefix-fovimsky-$tag.fits")
+    done
+done
+
+band=$(awk -v a="$elow" -v b="$ehigh" 'BEGIN { printf "%g-%g", a / 1000, b / 1000 }')
+outdir="$(dirname -- "${observations[0]}")/mosaic_${band}keV"
+diag="$outdir/diagnostics"
+mkdir -p -- "$diag"
+log="$diag/qpb_mosaic.log"
+commands="$diag/qpb_mosaic_commands.sh"
+: > "$log"
+printf '#!/usr/bin/env bash\nset -euo pipefail\ncd %q\n' "$outdir" > "$commands"
+printf 'Log: %s\n' "$log"
+
+run() {
+    printf '%q ' "$@" >> "$commands"
+    printf '>> %q 2>&1\n' "$log" >> "$commands"
+    printf 'Running %s\n' "$*" | cut -c1-120
+    local start status=0 errors
+    start=$(stat -c %s -- "$log")
+    "$@" >> "$log" 2>&1 || status=$?
+    # SAS tasks can return 0 after a child task failed: check this command's new output.
+    errors=$(tail -c +$((start + 1)) -- "$log" | grep -E '^\*\* [A-Za-z0-9_.-]+: error \(' || true)
+    if [[ -n $errors ]]; then printf '%s\n' "$errors" >&2; (( status )) || status=1; fi
+    if (( status )); then echo "Failed (status $status): $* (see $log)" >&2; exit "$status"; fi
+}
+
+# QPB image detector -> sky for each exposure (cookbook 7.1); each observation initialised for SAS.
+for observation in "${observations[@]}"; do
+    run source "$pipeline_dir/ESAS_init.sh" "$observation"
+    for prefix in "${prefixes[@]}"; do
+        [[ $prefix == "$observation"/analysis/* ]] || continue
+        run rotdet2sky "intemplate=$prefix-fovimsky-$tag.fits" "inimage=$prefix-bkgimdet-$tag.fits" \
+            "outimage=$prefix-bkgimsky-$tag.fits" withdetxy=false withskyxy=false
+    done
+done
+run source "$pipeline_dir/ESAS_init.sh" "${observations[0]}"
+run cd "$outdir"
+
+printf '%s\n' "${prefixes[@]}" > mosaic.list
+printf 'printf "%%s\\n" %s > mosaic.list\n' "$(printf '%q ' "${prefixes[@]}")" >> "$commands"
+if [[ -z ${opt[crval1]} || -z ${opt[crval2]} ]]; then
+    centre=$(python "$pipeline_dir/utils/qpb_mosaic_center.py" "${opt[coordsys]}" "${counts[@]}")
+    [[ -n ${opt[crval1]} ]] || opt[crval1]=${centre% *}
+    [[ -n ${opt[crval2]} ]] || opt[crval2]=${centre#* }
+fi
+printf 'Mosaic centre (%s): %s %s\n' "${opt[coordsys]}" "${opt[crval1]}" "${opt[crval2]}"
+
+# Types (cookbook 8.1): 1 counts, 2 exposure, 3 QPB, 6 cheese.
+types=(1 2 3)
+[[ ${opt[withcheese]} =~ ^(yes|true)$ ]] && types+=(6)
+for type in "${types[@]}"; do
+    run mosaicmerge dirfile=mosaic.list "type=$type" "coordsys=${opt[coordsys]}" \
+        "crval1=${opt[crval1]}" "crval2=${opt[crval2]}" "pixelsize=${opt[pixelsize]}" \
+        "alpha=${opt[alpha]}" "xdim=${opt[xdim]}" "ydim=${opt[ydim]}" "elow=$elow" "ehigh=$ehigh" \
+        "withcheese=${opt[withcheese]}" "cheesemasktype=${opt[cheesemasktype]}"
+done
+
+before=$(printf '%s\n' *.fits)
+run binadaptmerge "elowlist=$elow" "ehighlist=$ehigh" withpartbkg=yes withspbkg=no withswcxbkg=no \
+    "withmask=${opt[withmask]}" "maskfile=${opt[maskfile]}" "withbinning=${opt[withbinning]}" \
+    "binfactor=${opt[binfactor]}" "withsmoothing=${opt[withsmoothing]}" \
+    "smoothcounts=${opt[smoothcounts]}" "maskthresh=${opt[maskthresh]}" "fill=${opt[fill]}"
+mapfile -t new < <(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' *.fits))
+if (( ${#new[@]} != 1 )); then
+    echo "Expected one new binadaptmerge FITS product, found ${#new[@]}: ${new[*]:-none}" >&2; exit 1
+fi
+final=$diag/${new[0]}
+run mv -f -- "${new[0]}" "$final"
+run python "$pipeline_dir/utils/qpb_mosaic_preview.py" "$final" "${final%.fits}.png" \
+    --label "QPB mosaic ${band} keV: ${observations[*]##*/}"
+printf 'Completed. Component FITS and mosaic.list in %s; final FITS, PNG, log and commands in %s\n' "$outdir" "$diag"
