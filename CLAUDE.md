@@ -65,20 +65,18 @@ and the exit status is nonzero.
 ## Next: qpb_mosaic
 
 `qpb_mosaic [ELOW_EV EHIGH_EV] [OBS_DIRECTORY ...] [PARAM=VALUE ...]` makes a
-preliminary QPB-subtracted, exposure-corrected mosaic from existing
-spectra_back products (cookbook 7.1, 8.1): rotdet2sky of each exposure's
-bkgimdet, mosaicmerge types 1/2/3/6, binadaptmerge with QPB on and SP/SWCX
-off. Cookbook defaults: withcheese=yes, final withmask=yes with
-mosaic-cheese<type>.fits in the output dir; cheese masks only multiply, so they
-cannot restore CCDs spectra_back zeroed. pn needs its band OOT image
-(fovimootsky; mosaicmerge applies it). `stage=binadaptmerge mosaicdir=PATH`
-reruns only the final task on existing mosaic-{fovimsky,expimsky,bkgimsky}
-components; earlier products are never deleted (freshness marker). withcheese
-needs each exposure's P-cheese<type>.fits. Output is the mask_sources
-mosaic dir; qpb_mosaic-named log/commands, merged-*-ELO-EHI FITS/QDP (documented
-names only) and a PNG (footprint masked after sigma=2 smoothing) go in
-diagnostics/. Native names and mask/exposure behaviour are unverified until
-Codex runs it. No proton, SWCX or fitting. Python in utils/qpb_mosaic_*.py.
+preliminary QPB-subtracted, exposure-corrected mosaic from spectra_back
+products (cookbook 7.1, 8.1). `stage=all` (default) runs rotdet2sky,
+mosaicmerge (types 1/2/3, plus 6 with withcheese=yes) and binadaptmerge with QPB
+on and SP/SWCX off; `stage=binadaptmerge mosaicdir=PATH` reruns only the final
+task on existing mosaic-{fovimsky,expimsky,bkgimsky} files. Cookbook imaging
+options are passed through (see `--help`), including binadaptmerge binning and
+smoothing. The mosaic centre defaults to CRVAL1/2 of the input counts image
+with the largest EXPOSURE (ftkeypar/pget); crval1/crval2 override, and a
+non-equ coordsys requires them. pn OOT is applied by mosaicmerge. Components and
+mosaic.list go in mosaic_2-7keV; merged-* products, log and commands in
+diagnostics/. Old products are never deleted. Native file names are unverified
+until Codex runs it. No proton, SWCX, fitting or previews.
 
 An earlier draft is preserved on tag archive/mask-sources-review; it became
 too long, and the aim is a simpler version.
