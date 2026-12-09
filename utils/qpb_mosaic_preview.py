@@ -33,7 +33,8 @@ args = parser.parse_args()
 
 def footprint(path, shape, wcs):
     data, header = fits.getdata(path, header=True)
-    valid = np.nan_to_num(np.asarray(data, dtype=float)) > 0
+    data = np.asarray(data, dtype=float)
+    valid = np.isfinite(data) & (data > 0)
     n = args.binfactor
     if n > 1:  # a binned pixel is valid if any of its input pixels is
         pad = [(0, -s % n) for s in valid.shape]
@@ -41,14 +42,16 @@ def footprint(path, shape, wcs):
             (valid.shape[0] + pad[0][1]) // n, n, (valid.shape[1] + pad[1][1]) // n, n).any(axis=(1, 3))
     if valid.shape != shape:
         raise SystemExit("%s has shape %s after binning, image is %s" % (path, valid.shape, shape))
-    # Image centre pixel vs the same block of input pixels: must agree within one image pixel.
-    i, j = (shape[1] - 1) / 2, (shape[0] - 1) / 2
-    ra, dec = wcs.all_pix2world(i, j, 0)
+    # Centre and corner pixels vs the same blocks of input pixels: must agree within one image pixel.
     own = WCS(header).celestial
-    ra2, dec2 = own.all_pix2world(n * i + (n - 1) / 2, n * j + (n - 1) / 2, 0)
-    offset = np.hypot((ra - ra2) * np.cos(np.radians(dec)), dec - dec2)
-    if offset > proj_plane_pixel_scales(wcs).max():
-        raise SystemExit("%s WCS does not match the image (centre offset %g deg)" % (path, offset))
+    tol = proj_plane_pixel_scales(wcs).max()
+    for i in (0, (shape[1] - 1) / 2, shape[1] - 1):
+        for j in (0, (shape[0] - 1) / 2, shape[0] - 1):
+            ra, dec = wcs.all_pix2world(i, j, 0)
+            ra2, dec2 = own.all_pix2world(n * i + (n - 1) / 2, n * j + (n - 1) / 2, 0)
+            offset = np.hypot(((ra - ra2 + 180) % 360 - 180) * np.cos(np.radians(dec)), dec - dec2)
+            if not offset <= tol:
+                raise SystemExit("%s WCS does not match the image (offset %g deg at pixel %g,%g)" % (path, offset, i, j))
     return valid
 
 data, header = fits.getdata(args.mosaic, header=True)
