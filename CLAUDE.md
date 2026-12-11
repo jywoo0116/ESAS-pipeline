@@ -62,6 +62,22 @@ files. Each exposure runs spectra, back, diagnostics and renaming in its own
 subshell; a failure skips only that exposure, failures are listed at the end
 and the exit status is nonzero.
 
+## Next: qpb_mosaic
+
+`qpb_mosaic [ELOW_EV EHIGH_EV] [OBS_DIRECTORY ...] [PARAM=VALUE ...]` makes a
+preliminary QPB-subtracted, exposure-corrected mosaic from spectra_back
+products (cookbook 7.1, 8.1). `stage=all` (default) runs rotdet2sky,
+mosaicmerge (types 1/2/3, plus 6 with withcheese=yes) and binadaptmerge with QPB
+on and SP/SWCX off; `stage=binadaptmerge mosaicdir=PATH` reruns only the final
+task on existing mosaic-{fovim,expim,bkgim} files. Cookbook imaging
+options are passed through (see `--help`), including binadaptmerge binning and
+smoothing. The mosaic centre defaults to CRVAL1/2 of the input counts image
+with the largest EXPOSURE (ftkeypar/pget); crval1/crval2 override, and a
+non-equ coordsys requires them. pn OOT is applied by mosaicmerge. Components and
+mosaic.list and the final science FITS (merged-rate, merged-sigma, and
+merged-adapt when smoothing) go in mosaic_2-7keV; the log, commands, QDP and
+merged-size map go in diagnostics/. Old products are never deleted. No proton, SWCX, fitting or previews.
+
 An earlier draft is preserved on tag archive/mask-sources-review; it became
 too long, and the aim is a simpler version.
 

@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# Preliminary QPB-subtracted, exposure-corrected mosaic from spectra_back products
+# (ESAS cookbook 7.1, 8.1): rotdet2sky -> mosaicmerge -> binadaptmerge. No SP/SWCX. Source SAS first.
+set -euo pipefail
+shopt -s nullglob
+
+usage() {
+    cat <<'END'
+Usage: qpb_mosaic [ELOW_EV EHIGH_EV] [OBS_DIRECTORY ...] [PARAM=VALUE ...]
+  Default energy 2000 7000 eV. No directories: the ESAS_init observation.
+  stage=all (default)  rotdet2sky -> mosaicmerge -> binadaptmerge
+  stage=binadaptmerge  final task only, on mosaic-{fovim,expim,bkgim}-L-H.fits
+                       in mosaicdir=PATH (required; no observation needed)
+  mosaicdir=PATH       default: mosaic_2-7keV next to the first observation
+mosaicmerge (8.1): coordsys=equ crval1= crval2= pixelsize=4.163999e-2 alpha=1.7 xdim=2000
+  ydim=2000 withcheese=yes cheesemasktype=t
+  Default centre: CRVAL1/2 of the input counts image with the largest EXPOSURE. Other
+  coordsys needs explicit crval1/crval2.
+binadaptmerge: withmask=yes maskfile=mosaic-cheese<type>.fits (relative to mosaicdir)
+  withbinning=no binfactor=2 withsmoothing=no smoothcounts=50 maskthresh=0.02 fill=0
+Yes/no settings: yes or no. QPB subtraction on; SP and SWCX off.
+Each exposure needs, from spectra_back, P-fovimsky/expimsky/bkgimdet-L-H.fits (pn also
+  P-fovimootsky-L-H.fits), and with withcheese=yes P-cheese<type>.fits (L-H in eV).
+Output in mosaicdir: component FITS, mosaic.list and final science FITS (merged-rate, merged-sigma;
+  merged-adapt with withsmoothing=yes). In mosaicdir/diagnostics: log, commands, merged-*.qdp,
+  merged-size.
+END
+}
+if [[ ${1:-} == --help || ${1:-} == -h ]]; then usage; exit 0; fi
+
+elow=2000 ehigh=7000
+number='^[0-9]+$'
+if (( $# >= 2 )) && [[ $1 =~ $number && $2 =~ $number ]]; then elow=$((10#$1)) ehigh=$((10#$2)); shift 2; fi
+(( elow > 0 && ehigh > elow )) || { echo 'Require 0 < ELOW_EV < EHIGH_EV' >&2; exit 1; }
+tag=$elow-$ehigh
+pipeline_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+declare -A opt=([stage]=all [mosaicdir]= [coordsys]=equ [crval1]= [crval2]= [pixelsize]=4.163999e-2
+    [alpha]=1.7 [xdim]=2000 [ydim]=2000 [withcheese]=yes [cheesemasktype]=t [withmask]=yes
+    [maskfile]= [withbinning]=no [binfactor]=2 [withsmoothing]=no [smoothcounts]=50
+    [maskthresh]=0.02 [fill]=0)
+observations=()
+for arg in "$@"; do
+    if [[ $arg == *=* ]]; then
+        [[ -n ${opt[${arg%%=*}]+x} ]] || { echo "Unknown setting '${arg%%=*}'; see --help." >&2; exit 1; }
+        opt[${arg%%=*}]=${arg#*=}
+    else
+        observations+=("$(cd -- "$arg" && pwd -P)")
+    fi
+done
+for key in withcheese withmask withbinning withsmoothing; do
+    [[ ${opt[$key]} == yes || ${opt[$key]} == no ]] || { echo "$key must be yes or no" >&2; exit 1; }
+done
+[[ ${opt[stage]} == all || ${opt[stage]} == binadaptmerge ]] || { echo 'stage must be all or binadaptmerge' >&2; exit 1; }
+
+if [[ ${opt[stage]} == binadaptmerge ]]; then
+    [[ -d ${opt[mosaicdir]} ]] || { echo 'stage=binadaptmerge needs an existing mosaicdir=PATH' >&2; exit 1; }
+    outdir=$(cd -- "${opt[mosaicdir]}" && pwd -P)
+    for name in fovim expim bkgim; do
+        [[ -s $outdir/mosaic-$name-$tag.fits ]] || { echo "Missing $outdir/mosaic-$name-$tag.fits" >&2; exit 1; }
+    done
+else
+    if (( ${#observations[@]} == 0 )); then
+        source "$pipeline_dir/utils/pipeline_env.sh"
+        observations=("$(cd -- "$ESAS_ANALYSIS_DIR/.." && pwd -P)")
+    fi
+    prefixes=() counts=()
+    for observation in "${observations[@]}"; do
+        events=("$observation"/analysis/{mos1,mos2,pn}[SU][0-9][0-9][0-9]-allevc.fits)
+        (( ${#events[@]} )) || { echo "No cleaned events in $observation/analysis" >&2; exit 1; }
+        for event in "${events[@]}"; do
+            prefix=${event%-allevc.fits}
+            needed=("$prefix-fovimsky-$tag.fits" "$prefix-expimsky-$tag.fits" "$prefix-bkgimdet-$tag.fits")
+            [[ ${prefix##*/} == pn* ]] && needed+=("$prefix-fovimootsky-$tag.fits")
+            [[ ${opt[withcheese]} == yes ]] && needed+=("$prefix-cheese${opt[cheesemasktype]}.fits")
+            for file in "${needed[@]}"; do [[ -s $file ]] || { echo "Missing $file" >&2; exit 1; }; done
+            prefixes+=("$prefix") counts+=("$prefix-fovimsky-$tag.fits")
+        done
+    done
+    band=$(awk -v a="$elow" -v b="$ehigh" 'BEGIN { printf "%g-%g", a / 1000, b / 1000 }')
+    outdir=${opt[mosaicdir]:-$(dirname -- "${observations[0]}")/mosaic_${band}keV}
+    mkdir -p -- "$outdir"
+    outdir=$(cd -- "$outdir" && pwd -P)
+    if [[ -z ${opt[crval1]} || -z ${opt[crval2]} ]]; then
+        [[ ${opt[coordsys]} == equ ]] || { echo 'coordsys other than equ needs crval1 and crval2' >&2; exit 1; }
+        best=-1
+        for file in "${counts[@]}"; do
+            ftkeypar "$file[0]" EXPOSURE > /dev/null; exposure=$(pget ftkeypar value)
+            if awk -v e="$exposure" -v b="$best" 'BEGIN { exit !(e > b) }'; then
+                best=$exposure
+                ftkeypar "$file[0]" CRVAL1 > /dev/null; c1=$(pget ftkeypar value)
+                ftkeypar "$file[0]" CRVAL2 > /dev/null; c2=$(pget ftkeypar value)
+            fi
+        done
+        [[ -n ${opt[crval1]} ]] || opt[crval1]=$c1
+        [[ -n ${opt[crval2]} ]] || opt[crval2]=$c2
+    fi
+fi
+
+diag=$outdir/diagnostics
+mkdir -p -- "$diag"
+log=$diag/qpb_mosaic.log commands=$diag/qpb_mosaic_commands.sh
+: > "$log"
+printf '#!/usr/bin/env bash\nset -euo pipefail\n' > "$commands"
+
+run() {
+    printf '%q ' "$@" >> "$commands"; printf '\n' >> "$commands"
+    echo "Running $*" | cut -c1-120
+    local status=0 start
+    start=$(stat -c %s -- "$log")
+    "$@" >> "$log" 2>&1 || status=$?
+    # SAS tasks can return 0 after a child task failed: check this command's new output.
+    if tail -c +$((start + 1)) -- "$log" | grep -qE '^\*\* [A-Za-z0-9_.-]+: error \('; then (( status )) || status=1; fi
+    (( status == 0 )) || { echo "Failed: $* (see $log)" >&2; exit "$status"; }
+}
+
+if [[ ${opt[stage]} == all ]]; then
+    for observation in "${observations[@]}"; do
+        run source "$pipeline_dir/ESAS_init.sh" "$observation"
+        for prefix in "${prefixes[@]}"; do
+            [[ $prefix == "$observation"/analysis/* ]] || continue
+            run rotdet2sky "intemplate=$prefix-fovimsky-$tag.fits" "inimage=$prefix-bkgimdet-$tag.fits" \
+                "outimage=$prefix-bkgimsky-$tag.fits" withdetxy=false withskyxy=false
+        done
+    done
+    run cd "$outdir"
+    printf '%s\n' "${prefixes[@]}" > mosaic.list
+    # mosaicmerge types (8.1): 1 counts, 2 exposure, 3 QPB (pn OOT applied natively), 6 cheese
+    types=(1 2 3)
+    [[ ${opt[withcheese]} == yes ]] && types+=(6)
+    for type in "${types[@]}"; do
+        run mosaicmerge dirfile=mosaic.list "type=$type" "coordsys=${opt[coordsys]}" \
+            "crval1=${opt[crval1]}" "crval2=${opt[crval2]}" "pixelsize=${opt[pixelsize]}" \
+            "alpha=${opt[alpha]}" "xdim=${opt[xdim]}" "ydim=${opt[ydim]}" "elow=$elow" "ehigh=$ehigh" \
+            "withcheese=${opt[withcheese]}" "cheesemasktype=${opt[cheesemasktype]}" \
+            "cheesemosaictype=${opt[cheesemasktype]}"
+    done
+else
+    run cd "$outdir"
+fi
+
+maskfile=${opt[maskfile]:-mosaic-cheese${opt[cheesemasktype]}.fits}
+if [[ ${opt[withmask]} == yes ]]; then
+    [[ -s $maskfile ]] || { echo "Missing mask $outdir/$maskfile; give maskfile= or withmask=no" >&2; exit 1; }
+else
+    maskfile=none
+fi
+run binadaptmerge "elowlist=$elow" "ehighlist=$ehigh" withpartbkg=yes withspbkg=no withswcxbkg=no \
+    "withmask=${opt[withmask]}" "maskfile=$maskfile" "withbinning=${opt[withbinning]}" \
+    "binfactor=${opt[binfactor]}" "withsmoothing=${opt[withsmoothing]}" \
+    "smoothcounts=${opt[smoothcounts]}" "maskthresh=${opt[maskthresh]}" "fill=${opt[fill]}"
+sci=merged-rate-$tag.fits
+[[ ${opt[withsmoothing]} == yes ]] && sci=merged-adapt-$tag.fits
+[[ -s $sci ]] || { echo "binadaptmerge wrote no $sci (see $log)" >&2; exit 1; }
+products=(merged-*-"$tag"*.qdp)
+[[ -e merged-size-$tag.fits ]] && products+=(merged-size-"$tag".fits)
+(( ${#products[@]} == 0 )) || run mv -f -- "${products[@]}" "$diag/"
+echo "Completed. Science FITS and components in $outdir; log, commands, QDP and size maps in $diag"
