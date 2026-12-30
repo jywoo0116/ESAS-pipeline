@@ -88,9 +88,8 @@ ungrouped point-source spectrum, background, RMF and ARF for one EPIC imaging
 exposure (SAS user guide: evselect, backscale, rmfgen, arfgen), for XSPEC. SAS is
 already initialised; no ESAS_init. DS9 FK5 regions (circle source, rotated box
 background) are converted with the EVENTS X/Y table WCS by utils/point_spectra.py
-(astropy, astropy-regions). A stale DSS CCDNR filter in the events header (left by
-earlier ESAS tasks) is removed in a PREFIX_events.fits copy used only by evselect;
-the input is never modified. Validation is by native runs on Palmetto.
+(astropy, astropy-regions). The input events are passed unchanged to SAS.
+Validation is by native runs on Palmetto.
 
 `combine_point_spectra OUTPUT_PREFIX SOURCE.pi ...` runs native epicspeccombine
 on point_spectra products of one camera (MOS1, MOS2, pn separately; mixed INSTRUME

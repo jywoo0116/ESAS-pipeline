@@ -14,9 +14,8 @@ Usage: point_spectra EVENTS SOURCE.reg BACKGROUND.reg OUTPUT_PREFIX
   0-11999 (MOS) or 0-20479 (pn). rmfgen 0.1-12 keV, 2400 bins; arfgen point source,
   detmaptype=psf, at the source region centre (RA/Dec).
 Output: PREFIX_src.pi (ungrouped; BACKFILE/RESPFILE/ANCRFILE set), PREFIX_bkg.pi, PREFIX.rmf,
-  PREFIX.arf, PREFIX.log, PREFIX_commands.sh. If the input has a stale DSS CCDNR filter, a
-  corrected copy is made in a temporary directory removed on exit (the input is never
-  modified). Existing outputs are not overwritten.
+  PREFIX.arf, PREFIX.log, PREFIX_commands.sh.
+  Existing outputs are not overwritten; the input is never modified.
 Only EPIC imaging submodes, one included circle and one included box are supported (no other
   shapes; excluded "-" regions are rejected).
 END
@@ -34,9 +33,6 @@ log=$prefix.log commands=${prefix}_commands.sh
 for file in "$src" "$bkg" "$rmf" "$arf" "$log" "$commands"; do
     [[ ! -e $file ]] || { echo "Exists: $file" >&2; exit 1; }
 done
-tmpdir=$(mktemp -d "${prefix}_tmp.XXXXXX")  # holds only the stale-DSS corrected event copy
-trap 'rm -rf -- "$tmpdir"' EXIT
-work=$tmpdir/events.fits
 : > "$log"
 printf '#!/usr/bin/env bash\nset -euo pipefail\n' > "$commands"
 
@@ -51,11 +47,11 @@ run() {
     (( status == 0 )) || { echo "Failed: $* (see $log)" >&2; exit "$status"; }
 }
 
-printf 'python3 -I %q regions %q %q %q %q\n' "$helper" "$events" "$source_reg" "$background_reg" "$work" >> "$commands"
-info=$(python3 -I "$helper" regions "$events" "$source_reg" "$background_reg" "$work" 2>> "$log") \
+printf 'python3 -I %q regions %q %q %q\n' "$helper" "$events" "$source_reg" "$background_reg" >> "$commands"
+info=$(python3 -I "$helper" regions "$events" "$source_reg" "$background_reg" 2>> "$log") \
     || { echo "Region conversion failed (see $log)" >&2; exit 1; }
 mapfile -t info <<< "$info"
-instrument=${info[0]} used=${info[1]} src_region=${info[2]} bkg_region=${info[3]} ra=${info[4]} dec=${info[5]}
+instrument=${info[0]} src_region=${info[1]} bkg_region=${info[2]} ra=${info[3]} dec=${info[4]}
 if [[ $instrument == mos ]]; then
     select='#XMMEA_EM && PATTERN<=12' maxch=11999
 else
@@ -63,7 +59,7 @@ else
 fi
 
 spectrum() {  # OUTPUT REGION_EXPRESSION
-    run evselect table="$used:EVENTS" withspectrumset=yes spectrumset="$1" energycolumn=PI \
+    run evselect table="$events:EVENTS" withspectrumset=yes spectrumset="$1" energycolumn=PI \
         spectralbinsize=5 withspecranges=yes specchannelmin=0 specchannelmax=$maxch \
         expression="$select && $2"
 }
