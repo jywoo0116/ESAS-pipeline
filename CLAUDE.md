@@ -92,6 +92,12 @@ background) are converted with the EVENTS X/Y table WCS by utils/point_spectra.p
 earlier ESAS tasks) is removed in a PREFIX_events.fits copy used only by evselect;
 the input is never modified. Validation is by native runs on Palmetto.
 
+`combine_point_spectra OUTPUT_PREFIX SOURCE.pi ...` runs native epicspeccombine
+on point_spectra products of one camera (MOS1, MOS2, pn separately; mixed INSTRUME
+rejected). Background, RMF and ARF come from each spectrum's BACKFILE/RESPFILE/
+ANCRFILE keywords. Writes combined source, background and RSP; no grouping, fitting
+or variability analysis; individual products are kept.
+
 ## Reference
 
 Follow the ESAS cookbook (v22.0, heasarc.gsfc.nasa.gov/docs/xmm/esas/) rather
