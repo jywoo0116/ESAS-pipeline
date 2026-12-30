@@ -8,6 +8,8 @@ regions EVENTS SRC.reg BKG.reg
     circle (source) and one rotated box, circle or annulus (background).
 compat PHA1 RMF1 [PHA2 RMF2 ...]
     Fail unless CHANNEL, CHANTYPE, DETCHANS and RMF EBOUNDS (channels, E_MIN, E_MAX) agree.
+key PHA KEYWORD
+    Print KEYWORD of the SPECTRUM extension (astropy, so long CONTINUE strings are complete).
 check SRC.pi BKG.pi ARF RMF
     Print a summary; fail on non-positive BACKSCAL, zero-response ARF or RMF.
 """
@@ -95,6 +97,14 @@ def compat(*files):
             sys.exit(f"{pha}: CHANNEL/CHANTYPE/DETCHANS or RMF EBOUNDS differ from {first}")
 
 
+def key(pha, keyword):
+    with fits.open(pha) as h:
+        value = h["SPECTRUM"].header.get(keyword)
+    if value is None or not str(value).strip():
+        sys.exit(f"Missing {keyword} in {pha}")
+    print(str(value).rstrip())
+
+
 def check(src, bkg, arf, rmf):
     for name, path in (("source", src), ("background", bkg)):
         with fits.open(path) as h:
@@ -115,8 +125,8 @@ def check(src, bkg, arf, rmf):
 
 
 if __name__ == "__main__":
-    modes = {"regions": regions, "check": check, "compat": compat}
-    nargs = {"regions": 5, "check": 6}
+    modes = {"regions": regions, "check": check, "key": key, "compat": compat}
+    nargs = {"regions": 5, "check": 6, "key": 4}
     if len(sys.argv) < 2 or sys.argv[1] not in modes or (
             sys.argv[1] in nargs and len(sys.argv) != nargs[sys.argv[1]]):
         sys.exit(__doc__)

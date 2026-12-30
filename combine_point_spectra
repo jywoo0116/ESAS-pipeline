@@ -33,16 +33,9 @@ for file in "$src" "$bkg" "$rsp" "$log" "$commands"; do
     [[ ! -e $file ]] || { echo "Exists: $file" >&2; exit 1; }
 done
 
-# Value of keyword $2 in the SPECTRUM extension of $1 (ftkeypar exits 0 for a missing keyword).
-key() {
-    local value
-    HEADASPROMPT=/dev/null ftkeypar "$1[SPECTRUM]" "$2" > /dev/null && [[ $(pget ftkeypar exist) == yes ]] \
-        && value=$(pget ftkeypar value) || { echo "Missing $2 in $1" >&2; exit 1; }
-    value=${value#\'} value=${value%\'}  # FITS quotes; internal spaces are kept
-    value=${value%"${value##*[![:space:]]}"}  # FITS trailing padding
-    [[ -n $value ]] || { echo "Missing $2 in $1" >&2; exit 1; }
-    echo "$value"
-}
+helper=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/utils/point_spectra.py
+# Value of keyword $2 in the SPECTRUM extension of $1 (internal spaces kept).
+key() { python3 -I "$helper" key "$1" "$2" || { echo "Missing $2 in $1" >&2; exit 1; }; }
 
 # epicspeccombine takes space-separated lists, so paths with whitespace cannot be passed.
 nospace() { [[ $1 != *[[:space:]]* ]] || { echo "Whitespace in path not supported: $1" >&2; exit 1; }; }
@@ -67,7 +60,6 @@ for file in "$@"; do
     bkgs+=("$b") rmfs+=("$r") arfs+=("$a") compat+=("$file" "$r")
 done
 nospace "$prefix"
-helper=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/utils/point_spectra.py
 python3 -I "$helper" compat "${compat[@]}" || { echo "Spectra are not binning-compatible" >&2; exit 1; }
 
 : > "$log"
