@@ -36,7 +36,7 @@ done
 # Value of keyword $2 in the SPECTRUM extension of $1 (ftkeypar exits 0 for a missing keyword).
 key() {
     local value
-    ftkeypar "$1[SPECTRUM]" "$2" > /dev/null && [[ $(pget ftkeypar exist) == yes ]] \
+    HEADASPROMPT=/dev/null ftkeypar "$1[SPECTRUM]" "$2" > /dev/null && [[ $(pget ftkeypar exist) == yes ]] \
         && value=$(pget ftkeypar value) || { echo "Missing $2 in $1" >&2; exit 1; }
     value=${value#\'} value=${value%\'}  # FITS quotes; internal spaces are kept
     value=${value%"${value##*[![:space:]]}"}  # FITS trailing padding
