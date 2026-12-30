@@ -112,7 +112,8 @@ def check(src, bkg, arf, rmf):
 
 if __name__ == "__main__":
     modes = {"regions": regions, "check": check, "compat": compat}
+    nargs = {"regions": 5, "check": 6}
     if len(sys.argv) < 2 or sys.argv[1] not in modes or (
-            sys.argv[1] != "compat" and len(sys.argv) != 5):
+            sys.argv[1] in nargs and len(sys.argv) != nargs[sys.argv[1]]):
         sys.exit(__doc__)
     modes[sys.argv[1]](*sys.argv[2:])
