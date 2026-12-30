@@ -81,6 +81,17 @@ merged-size map go in diagnostics/. Old products are never deleted. No proton, S
 An earlier draft is preserved on tag archive/mask-sources-review; it became
 too long, and the aim is a simpler version.
 
+## Next: point_spectra
+
+`point_spectra EVENTS SOURCE.reg BACKGROUND.reg OUTPUT_PREFIX` makes a native
+ungrouped point-source spectrum, background, RMF and ARF for one EPIC imaging
+exposure (SAS user guide: evselect, backscale, rmfgen, arfgen), for XSPEC. SAS is
+already initialised; no ESAS_init. DS9 FK5 regions (circle source, rotated box
+background) are converted with the EVENTS X/Y table WCS by utils/point_spectra.py
+(astropy, astropy-regions). A stale DSS CCDNR filter in the events header (left by
+earlier ESAS tasks) is removed in a PREFIX_events.fits copy used only by evselect;
+the input is never modified. Validation is by native runs on Palmetto.
+
 ## Reference
 
 Follow the ESAS cookbook (v22.0, heasarc.gsfc.nasa.gov/docs/xmm/esas/) rather
