@@ -36,13 +36,13 @@ done
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 helper=$root/utils/point_spectra.py
 py=python3; [[ ! -x $root/.venv/bin/python ]] || py=$root/.venv/bin/python
-# Value of keyword $2 in the SPECTRUM extension of $1 (internal spaces kept).
-key() { "$py" -I "$helper" key "$1" "$2" || { echo "Missing $2 in $1" >&2; exit 1; }; }
+# Values of keywords $2... in the SPECTRUM extension of $1, one per line (internal spaces kept).
+keys() { local f=$1; shift; "$py" -I "$helper" key "$f" "$@" || { echo "Missing keyword in $f" >&2; exit 1; }; }
 
 # epicspeccombine takes space-separated lists, so paths with whitespace cannot be passed.
 nospace() { [[ $1 != *[[:space:]]* ]] || { echo "Whitespace in path not supported: $1" >&2; exit 1; }; }
 # Associated file name: absolute as given, otherwise relative to the spectrum's directory.
-resolve() { local n; n=$(key "$1" "$2"); [[ $n == /* ]] && echo "$n" || echo "$(dirname -- "$1")/$n"; }
+resolve() { [[ $2 == /* ]] && echo "$2" || echo "$(dirname -- "$1")/$2"; }
 
 pha=() bkgs=() rmfs=() arfs=() instrument= compat=()
 for file in "$@"; do
@@ -50,11 +50,13 @@ for file in "$@"; do
     file=$(realpath -- "$file")
     nospace "$file"
     for seen in ${pha[@]+"${pha[@]}"}; do [[ $seen != "$file" ]] || { echo "Duplicate spectrum: $file" >&2; exit 1; }; done
-    inst=$(key "$file" INSTRUME)
+    vals=$(keys "$file" INSTRUME BACKFILE RESPFILE ANCRFILE) || exit 1
+    mapfile -t v <<< "$vals"
+    inst=${v[0]}
     if [[ -n $instrument && $inst != "$instrument" ]]; then echo "Mixed instruments: $instrument and $inst ($file)" >&2; exit 1; fi
     instrument=$inst
     pha+=("$file")
-    b=$(resolve "$file" BACKFILE) r=$(resolve "$file" RESPFILE) a=$(resolve "$file" ANCRFILE)
+    b=$(resolve "$file" "${v[1]}") r=$(resolve "$file" "${v[2]}") a=$(resolve "$file" "${v[3]}")
     for linked in "$b" "$r" "$a"; do
         nospace "$linked"
         [[ -s $linked ]] || { echo "Associated file of $file not found: $linked" >&2; exit 1; }
