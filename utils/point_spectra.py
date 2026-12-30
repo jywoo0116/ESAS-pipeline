@@ -33,6 +33,11 @@ def event_wcs(hdr):
     w.wcs.crpix = [hdr[f"TCRPX{n[c]}"] for c in "XY"]
     w.wcs.cdelt = [hdr[f"TCDLT{n[c]}"] for c in "XY"]
     w.wcs.cunit = ["deg", "deg"]
+    frame = hdr.get("RADESYS", hdr.get("RADECSYS"))
+    if frame:
+        w.wcs.radesys = str(frame).strip()
+    if "EQUINOX" in hdr:
+        w.wcs.equinox = hdr["EQUINOX"]
     return w
 
 
@@ -53,7 +58,8 @@ def read_region(path, kind, wcs):
 
 
 def stale_ccdnr(hdr, ccds):
-    for i in range(1, hdr.get("NDSKEYS", 0) + 1):
+    nums = sorted({int(m.group(2)) for k in hdr if (m := DSS.match(k))})
+    for i in nums:
         if str(hdr.get(f"DSTYP{i}", "")).strip() == "CCDNR":
             allowed = set()
             for part in str(hdr[f"DSVAL{i}"]).strip("{} ").split(","):
@@ -73,7 +79,8 @@ def drop_dss(hdr, drop):
     for name, i, value, comment in cards:
         if i in new:
             hdr[f"{name}{new[i]}"] = (value, comment)
-    hdr["NDSKEYS"] = len(new)
+    if "NDSKEYS" in hdr:
+        hdr["NDSKEYS"] = len(new)
 
 
 def regions(events, src, bkg, work):
