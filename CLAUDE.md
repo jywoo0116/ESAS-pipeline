@@ -89,6 +89,9 @@ exposure (SAS user guide: evselect, backscale, rmfgen, arfgen), for XSPEC. SAS i
 already initialised; no ESAS_init. DS9 FK5 regions (circle source, rotated box
 background) are converted with the EVENTS X/Y table WCS by utils/point_spectra.py
 (astropy, astropy-regions). The input events are passed unchanged to SAS.
+Both commands use `.venv/bin/python` at the repository root when it exists, else
+python3; they never create it. Optional setup where the SAS python lacks regions:
+`python3 -m venv --system-site-packages .venv && .venv/bin/pip install regions`.
 Validation is by native runs on Palmetto.
 
 `combine_point_spectra OUTPUT_PREFIX SOURCE.pi ...` runs native epicspeccombine

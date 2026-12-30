@@ -12,7 +12,7 @@ Usage: combine_point_spectra OUTPUT_PREFIX SOURCE.pi [SOURCE.pi ...]
   ANCRFILE keywords (absolute, or relative to its directory) give its background, RMF and ARF;
   all must exist. Duplicate spectra are rejected, as are paths containing whitespace (the
   native lists are space-separated). Spectra must agree in CHANNEL, CHANTYPE, DETCHANS and RMF
-  EBOUNDS energy edges (checked by utils/point_spectra.py compat; needs python3 with astropy).
+  EBOUNDS energy edges (checked by utils/point_spectra.py compat; needs python3 with astropy, or .venv/bin/python at the repository root if present).
   Runs: epicspeccombine pha=... bkg=... rmf=... arf=... filepha=PREFIX_src.pi
         filebkg=PREFIX_bkg.pi filersp=PREFIX.rsp
   Output: PREFIX_src.pi, PREFIX_bkg.pi, PREFIX.rsp (combined response; no separate ARF/RMF),
@@ -33,9 +33,11 @@ for file in "$src" "$bkg" "$rsp" "$log" "$commands"; do
     [[ ! -e $file ]] || { echo "Exists: $file" >&2; exit 1; }
 done
 
-helper=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/utils/point_spectra.py
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+helper=$root/utils/point_spectra.py
+py=python3; [[ ! -x $root/.venv/bin/python ]] || py=$root/.venv/bin/python
 # Value of keyword $2 in the SPECTRUM extension of $1 (internal spaces kept).
-key() { python3 -I "$helper" key "$1" "$2" || { echo "Missing $2 in $1" >&2; exit 1; }; }
+key() { "$py" -I "$helper" key "$1" "$2" || { echo "Missing $2 in $1" >&2; exit 1; }; }
 
 # epicspeccombine takes space-separated lists, so paths with whitespace cannot be passed.
 nospace() { [[ $1 != *[[:space:]]* ]] || { echo "Whitespace in path not supported: $1" >&2; exit 1; }; }
@@ -60,7 +62,7 @@ for file in "$@"; do
     bkgs+=("$b") rmfs+=("$r") arfs+=("$a") compat+=("$file" "$r")
 done
 nospace "$prefix"
-python3 -I "$helper" compat "${compat[@]}" || { echo "Spectra are not binning-compatible" >&2; exit 1; }
+"$py" -I "$helper" compat "${compat[@]}" || { echo "Spectra are not binning-compatible" >&2; exit 1; }
 
 : > "$log"
 printf '#!/usr/bin/env bash\nset -euo pipefail\n' > "$commands"

@@ -9,7 +9,7 @@ Usage: point_spectra EVENTS SOURCE.reg BACKGROUND.reg OUTPUT_PREFIX
   EVENTS: one GTI-cleaned, unmasked EPIC imaging event list (MOS1/MOS2/pn from INSTRUME).
   SOURCE.reg: DS9 FK5 file with one circle. BACKGROUND.reg: one (rotated) box (full widths), circle or annulus.
   Regions are converted with the EVENTS X/Y table WCS by utils/point_spectra.py (python3
-  with astropy and astropy-regions). SAS must already be initialised (SAS_CCF).
+  with astropy and astropy-regions, or .venv/bin/python at the repository root if present). SAS must already be initialised (SAS_CCF).
   Selection: MOS #XMMEA_EM && PATTERN<=12, pn FLAG==0 && PATTERN<=4; PI, 5 eV channels,
   0-11999 (MOS) or 0-20479 (pn). rmfgen 0.1-12 keV, 2400 bins; arfgen point source,
   detmaptype=psf, at the source region centre (RA/Dec).
@@ -28,7 +28,9 @@ events=$(realpath -- "$1") source_reg=$(realpath -- "$2") background_reg=$(realp
 for file in "$events" "$source_reg" "$background_reg"; do [[ -s $file ]] || { echo "Missing $file" >&2; exit 1; }; done
 [[ -d $(dirname -- "$4") ]] || { echo "No directory for $4" >&2; exit 1; }
 prefix=$(realpath -m -- "$4")
-helper=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/utils/point_spectra.py
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+helper=$root/utils/point_spectra.py
+py=python3; [[ ! -x $root/.venv/bin/python ]] || py=$root/.venv/bin/python
 src=${prefix}_src.pi bkg=${prefix}_bkg.pi rmf=$prefix.rmf arf=$prefix.arf
 log=$prefix.log commands=${prefix}_commands.sh
 for file in "$src" "$bkg" "$rmf" "$arf" "$log" "$commands"; do
@@ -52,8 +54,8 @@ run() {
     (( status == 0 )) || { echo "Failed: $* (see $log)" >&2; exit "$status"; }
 }
 
-printf 'python3 -I %q regions %q %q %q\n' "$helper" "$events" "$source_reg" "$background_reg" >> "$commands"
-info=$(python3 -I "$helper" regions "$events" "$source_reg" "$background_reg" 2>> "$log") \
+printf '%q -I %q regions %q %q %q\n' "$py" "$helper" "$events" "$source_reg" "$background_reg" >> "$commands"
+info=$("$py" -I "$helper" regions "$events" "$source_reg" "$background_reg" 2>> "$log") \
     || { echo "Region conversion failed (see $log)" >&2; exit 1; }
 mapfile -t info <<< "$info"
 instrument=${info[0]} src_region=${info[1]} bkg_region=${info[2]} ra=${info[3]} dec=${info[4]}
@@ -78,6 +80,6 @@ run arfgen spectrumset="$src" arfset="$arf" withrmfset=yes rmfset="$rmf" badpixl
 run fparkey value="$(basename -- "$bkg")" fitsfile="$src+1" keyword=BACKFILE add=yes
 run fparkey value="$(basename -- "$rmf")" fitsfile="$src+1" keyword=RESPFILE add=yes
 run fparkey value="$(basename -- "$arf")" fitsfile="$src+1" keyword=ANCRFILE add=yes
-printf 'python3 -I %q check %q %q %q %q\n' "$helper" "$src" "$bkg" "$arf" "$rmf" >> "$commands"
-python3 -I "$helper" check "$src" "$bkg" "$arf" "$rmf" 2>&1 | tee -a "$log"
+printf '%q -I %q check %q %q %q %q\n' "$py" "$helper" "$src" "$bkg" "$arf" "$rmf" >> "$commands"
+"$py" -I "$helper" check "$src" "$bkg" "$arf" "$rmf" 2>&1 | tee -a "$log"
 echo "Done: $src $bkg $rmf $arf (log $log)"
