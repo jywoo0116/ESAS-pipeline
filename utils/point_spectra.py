@@ -5,7 +5,7 @@ regions EVENTS SRC.reg BKG.reg
     Print: instrument (mos|pn), source and background SAS expressions in event X/Y,
     source RA, Dec (deg). Regions are converted with the EVENTS X/Y table WCS.
     Rejects non-imaging SUBMODE, excluded (-) regions, and shapes other than one
-    circle (source) and one rotated box (background); no other shapes are supported.
+    circle (source) and one rotated box, circle or annulus (background).
 compat PHA1 RMF1 [PHA2 RMF2 ...]
     Fail unless CHANNEL, CHANTYPE, DETCHANS and RMF EBOUNDS (channels, E_MIN, E_MAX) agree.
 check SRC.pi BKG.pi ARF RMF
@@ -17,7 +17,7 @@ import sys
 import numpy as np
 from astropy.io import fits
 from astropy.wcs import WCS
-from regions import CircleSkyRegion, RectangleSkyRegion, Regions
+from regions import CircleAnnulusSkyRegion, CircleSkyRegion, RectangleSkyRegion, Regions
 
 def event_wcs(hdr):
     n = {hdr[k]: k[5:] for k in hdr if k.startswith("TTYPE") and hdr[k] in ("X", "Y")}
@@ -38,13 +38,17 @@ def event_wcs(hdr):
 def read_region(path, kind, wcs):
     regs = Regions.read(path, format="ds9")
     if len(regs) != 1 or not isinstance(regs[0], kind):
-        sys.exit(f"{path}: expected exactly one {kind.__name__} in sky coordinates")
+        names = " or ".join(k.__name__ for k in (kind if isinstance(kind, tuple) else (kind,)))
+        sys.exit(f"{path}: expected exactly one {names} in sky coordinates")
     reg = regs[0]
     if not reg.meta.get("include", True):
         sys.exit(f"{path}: excluded (-) region; only an included region is supported")
     pix = reg.to_pixel(wcs)  # 0-based pixels; FITS/SAS physical X,Y are 1-based
     x, y = pix.center.x + 1, pix.center.y + 1
-    if kind is CircleSkyRegion:
+    if isinstance(reg, CircleAnnulusSkyRegion):
+        return reg, (f"((X,Y) IN annulus({x:.6f},{y:.6f},{pix.inner_radius:.6f},"
+                     f"{pix.outer_radius:.6f}))")
+    if isinstance(reg, CircleSkyRegion):
         return reg, f"((X,Y) IN circle({x:.6f},{y:.6f},{pix.radius:.6f}))"
     # DS9/regions box sizes are full widths; SAS selectlib box takes half widths.
     return reg, (f"((X,Y) IN box({x:.6f},{y:.6f},{pix.width / 2:.6f},{pix.height / 2:.6f},"
@@ -63,7 +67,7 @@ def regions(events, src, bkg):
                      "mode (full/large/small/partial window)")
         wcs = event_wcs(hdr)
         sreg, sexpr = read_region(src, CircleSkyRegion, wcs)
-        _, bexpr = read_region(bkg, RectangleSkyRegion, wcs)
+        _, bexpr = read_region(bkg, (RectangleSkyRegion, CircleSkyRegion, CircleAnnulusSkyRegion), wcs)
     c = sreg.center.transform_to("fk5")
     print(inst, sexpr, bexpr, f"{c.ra.deg:.9f}", f"{c.dec.deg:.9f}", sep="\n")
 

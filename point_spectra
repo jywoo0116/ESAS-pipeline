@@ -7,7 +7,7 @@ usage() {
     cat <<'END'
 Usage: point_spectra EVENTS SOURCE.reg BACKGROUND.reg OUTPUT_PREFIX
   EVENTS: one GTI-cleaned, unmasked EPIC imaging event list (MOS1/MOS2/pn from INSTRUME).
-  SOURCE.reg: DS9 FK5 file with one circle. BACKGROUND.reg: one (rotated) box, full widths.
+  SOURCE.reg: DS9 FK5 file with one circle. BACKGROUND.reg: one (rotated) box (full widths), circle or annulus.
   Regions are converted with the EVENTS X/Y table WCS by utils/point_spectra.py (python3
   with astropy and astropy-regions). SAS must already be initialised (SAS_CCF).
   Selection: MOS #XMMEA_EM && PATTERN<=12, pn FLAG==0 && PATTERN<=4; PI, 5 eV channels,
@@ -16,8 +16,9 @@ Usage: point_spectra EVENTS SOURCE.reg BACKGROUND.reg OUTPUT_PREFIX
 Output: PREFIX_src.pi (ungrouped; BACKFILE/RESPFILE/ANCRFILE set), PREFIX_bkg.pi, PREFIX.rmf,
   PREFIX.arf, PREFIX.log, PREFIX_commands.sh.
   Existing outputs are not overwritten; the input is never modified.
-Only EPIC imaging submodes, one included circle and one included box are supported (no other
-  shapes; excluded "-" regions are rejected).
+Only EPIC imaging submodes, one included source circle and one included background box, circle
+  or annulus are supported (no other shapes; excluded "-" regions are rejected).
+  SAS tasks run in a temporary directory, removed on exit.
 END
 }
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then usage; exit 0; fi
@@ -35,6 +36,10 @@ for file in "$src" "$bkg" "$rmf" "$arf" "$log" "$commands"; do
 done
 : > "$log"
 printf '#!/usr/bin/env bash\nset -euo pipefail\n' > "$commands"
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/point_spectra.XXXXXX")
+trap 'cd /; rm -rf -- "$work"' EXIT
+cd -- "$work"
 
 run() {
     printf '%q ' "$@" >> "$commands"; printf '\n' >> "$commands"
