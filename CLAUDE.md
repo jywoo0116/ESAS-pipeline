@@ -81,6 +81,25 @@ merged-size map go in diagnostics/. Old products are never deleted. No proton, S
 An earlier draft is preserved on tag archive/mask-sources-review; it became
 too long, and the aim is a simpler version.
 
+## Next: point_spectra
+
+`point_spectra EVENTS SOURCE.reg BACKGROUND.reg OUTPUT_PREFIX` makes a native
+ungrouped point-source spectrum, background, RMF and ARF for one EPIC imaging
+exposure (SAS user guide: evselect, backscale, rmfgen, arfgen), for XSPEC. SAS is
+already initialised; no ESAS_init. DS9 FK5 regions (circle source, rotated box
+background) are converted with the EVENTS X/Y table WCS by utils/point_spectra.py
+(astropy, astropy-regions). The input events are passed unchanged to SAS.
+Both commands use `.venv/bin/python` at the repository root when it exists, else
+python3; they never create it. Optional setup where the SAS python lacks regions:
+`python3 -m venv --system-site-packages .venv && .venv/bin/pip install regions`.
+Validation is by native runs on Palmetto.
+
+`combine_point_spectra OUTPUT_PREFIX SOURCE.pi ...` runs native epicspeccombine
+on point_spectra products of one camera (MOS1, MOS2, pn separately; mixed INSTRUME
+rejected). Background, RMF and ARF come from each spectrum's BACKFILE/RESPFILE/
+ANCRFILE keywords. Writes combined source, background and RSP; no grouping, fitting
+or variability analysis; individual products are kept.
+
 ## Reference
 
 Follow the ESAS cookbook (v22.0, heasarc.gsfc.nasa.gov/docs/xmm/esas/) rather
