@@ -6,6 +6,10 @@ regions EVENTS SRC.reg BKG.reg WORKEVENTS
     expressions in event X/Y, source RA, Dec (deg). Regions are converted with the
     EVENTS X/Y table WCS. If the DSS CCDNR filter excludes CCDs present in the
     events (stale), write a copy without it to WORKEVENTS; the input is never changed.
+    Rejects non-imaging SUBMODE, excluded (-) regions, and shapes other than one
+    circle (source) and one rotated box (background); no other shapes are supported.
+compat PHA1 RMF1 [PHA2 RMF2 ...]
+    Fail unless CHANNEL, CHANTYPE, DETCHANS and RMF EBOUNDS (channels, E_MIN, E_MAX) agree.
 check SRC.pi BKG.pi ARF RMF
     Print a summary; fail on non-positive BACKSCAL, zero-response ARF or RMF.
 """
@@ -37,11 +41,14 @@ def read_region(path, kind, wcs):
     if len(regs) != 1 or not isinstance(regs[0], kind):
         sys.exit(f"{path}: expected exactly one {kind.__name__} in sky coordinates")
     reg = regs[0]
+    if not reg.meta.get("include", True):
+        sys.exit(f"{path}: excluded (-) region; only an included region is supported")
     pix = reg.to_pixel(wcs)  # 0-based pixels; FITS/SAS physical X,Y are 1-based
     x, y = pix.center.x + 1, pix.center.y + 1
     if kind is CircleSkyRegion:
         return reg, f"((X,Y) IN circle({x:.6f},{y:.6f},{pix.radius:.6f}))"
-    return reg, (f"((X,Y) IN box({x:.6f},{y:.6f},{pix.width:.6f},{pix.height:.6f},"
+    # DS9/regions box sizes are full widths; SAS selectlib box takes half widths.
+    return reg, (f"((X,Y) IN box({x:.6f},{y:.6f},{pix.width / 2:.6f},{pix.height / 2:.6f},"
                  f"{pix.angle.to('deg').value:.6f}))")
 
 
@@ -75,6 +82,10 @@ def regions(events, src, bkg, work):
         inst = {"EMOS1": "mos", "EMOS2": "mos", "EPN": "pn"}.get(hdr.get("INSTRUME"))
         if inst is None:
             sys.exit(f"{events}: INSTRUME={hdr.get('INSTRUME')} is not EMOS1/EMOS2/EPN")
+        submode = str(hdr.get("SUBMODE", "")).upper()
+        if "WINDOW" not in submode and "PARTIALW" not in submode:
+            sys.exit(f"{events}: SUBMODE={hdr.get('SUBMODE')} is not an EPIC imaging "
+                     "mode (full/large/small/partial window)")
         wcs = event_wcs(hdr)
         sreg, sexpr = read_region(src, CircleSkyRegion, wcs)
         _, bexpr = read_region(bkg, RectangleSkyRegion, wcs)
@@ -89,6 +100,29 @@ def regions(events, src, bkg, work):
             used = work
     c = sreg.center.transform_to("fk5")
     print(inst, used, sexpr, bexpr, f"{c.ra.deg:.9f}", f"{c.dec.deg:.9f}", sep="\n")
+
+
+def compat(*files):
+    """PHA1 RMF1 PHA2 RMF2 ...: all spectra must share channels, CHANTYPE and EBOUNDS."""
+    ref = None
+    for pha, rmf in zip(files[::2], files[1::2]):
+        with fits.open(pha) as h:
+            ch = np.asarray(h["SPECTRUM"].data["CHANNEL"])
+            ctype = h["SPECTRUM"].header.get("CHANTYPE")
+            nchan = h["SPECTRUM"].header.get("DETCHANS")
+        with fits.open(rmf) as h:
+            eb = h["EBOUNDS"].data
+            cur = (ch, ctype, nchan, np.asarray(eb["CHANNEL"]),
+                   np.asarray(eb["E_MIN"], float), np.asarray(eb["E_MAX"], float))
+        if ref is None:
+            ref, first = cur, pha
+            continue
+        same = (np.array_equal(cur[0], ref[0]) and cur[1] == ref[1] and cur[2] == ref[2]
+                and np.array_equal(cur[3], ref[3])
+                and np.allclose(cur[4], ref[4], rtol=1e-6, atol=0)
+                and np.allclose(cur[5], ref[5], rtol=1e-6, atol=0))
+        if not same:
+            sys.exit(f"{pha}: CHANNEL/CHANTYPE/DETCHANS or RMF EBOUNDS differ from {first}")
 
 
 def check(src, bkg, arf, rmf):
@@ -111,7 +145,8 @@ def check(src, bkg, arf, rmf):
 
 
 if __name__ == "__main__":
-    modes = {"regions": regions, "check": check}
-    if len(sys.argv) != 6 or sys.argv[1] not in modes:
+    modes = {"regions": regions, "check": check, "compat": compat}
+    if len(sys.argv) < 2 or sys.argv[1] not in modes or (
+            sys.argv[1] != "compat" and len(sys.argv) != 6):
         sys.exit(__doc__)
     modes[sys.argv[1]](*sys.argv[2:])
